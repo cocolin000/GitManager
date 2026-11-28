@@ -1,0 +1,26 @@
+plugins {
+    id 'org.jetbrains.kotlin.jvm'
+}
+java {
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+}
+kotlin { jvmToolchain(17) }
+dependencies {
+    // JGit 5.13 而不是 6.x 的理由：
+    //  - 5.13 是最后一个「Java 8 字节码」的版本（class file 52），
+    //    6.x 起要求 Java 11 运行时（class file 55），依赖 java.time / nio.file 等
+    //    API 在 Android 上要靠脱糖，风险面更大，收益为零。
+    //  - 5.13 体积 2.85MB，比 6.10 的 3.2MB 小。
+    // 这是 Android 上用 JGit 的主流选择。
+    api 'org.eclipse.jgit:org.eclipse.jgit:5.13.3.202401111512-r'
+
+    // JGit 内部用 SLF4J 打日志，缺了它 JGit 一初始化就
+    // NoClassDefFoundError: org/slf4j/LoggerFactory（已实测）。
+    // 这里给 api 而不是 runtimeOnly：让 app 端能用 slf4j-android 接管输出。
+    api 'org.slf4j:slf4j-api:1.7.36'
+
+    testImplementation 'junit:junit:4.13.2'
+    // 测试环境没有 Android 的 logger，用 nop 实现即可
+    testRuntimeOnly 'org.slf4j:slf4j-nop:1.7.36'
+}

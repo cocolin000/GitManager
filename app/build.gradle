@@ -1,0 +1,81 @@
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
+    id 'org.jetbrains.kotlin.plugin.serialization'
+}
+
+android {
+    namespace 'com.gitmanager'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'com.gitmanager'
+        minSdk 26
+        targetSdk 34
+        versionCode 13
+        versionName "0.13.0"
+        // 从 gradle.properties 或命令行 -PGITHUB_CLIENT_ID=xxx 注入
+        buildConfigField "String", "GITHUB_CLIENT_ID", "\"${project.findProperty('GITHUB_CLIENT_ID') ?: ""}\""
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    kotlinOptions { jvmTarget = '17' }
+    buildFeatures { compose true; buildConfig true }
+    composeOptions { kotlinCompilerExtensionVersion '1.5.10' }
+    buildTypes {
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+    packagingOptions {
+        resources.excludes += ['/META-INF/{AL2.0,LGPL2.1}', '/META-INF/versions/9/previous-compilation-data.bin']
+    }
+}
+
+dependencies {
+    implementation project(':core-github')
+    implementation project(':core-git')
+
+    implementation 'androidx.core:core-ktx:1.12.0'
+    implementation 'androidx.activity:activity-compose:1.8.2'
+    implementation 'androidx.lifecycle:lifecycle-viewmodel-compose:2.6.2'
+    implementation 'androidx.lifecycle:lifecycle-runtime-compose:2.6.2'
+
+    implementation platform('androidx.compose:compose-bom:2023.10.01')
+    implementation 'androidx.compose.ui:ui'
+    implementation 'androidx.compose.ui:ui-graphics'
+    implementation 'androidx.compose.material3:material3'
+    implementation 'androidx.compose.ui:ui-tooling-preview'
+    debugImplementation 'androidx.compose.ui:ui-tooling'
+
+    // token 加密存储
+    implementation 'androidx.security:security-crypto:1.1.0'
+
+    // 头像加载。只在「我的」页用，但头像失败不能影响主流程，见 Avatar.kt
+    implementation 'io.coil-kt:coil-compose:2.5.0'
+    // shields.io 的徽章是 SVG：Coil 核心只解位图，必须加 svg 解码器，
+    // 否则 [![Platform](...svg)](#) 这类徽章全部加载失败，
+    // 界面上只剩 alt 文本（就是"看不到 Android 值"的原因）。
+    implementation 'io.coil-kt:coil-svg:2.5.0'
+
+    // README 的 Markdown 解析。只做解析不做渲染——
+    // 渲染交给我们自己转 AnnotatedString，这样能复用 MaterialTheme 的颜色与字号，
+    // 不会出现"文档里的颜色和主题打架"。
+    implementation 'org.commonmark:commonmark:0.22.0'
+    implementation 'org.commonmark:commonmark-ext-gfm-tables:0.22.0'
+    implementation 'org.commonmark:commonmark-ext-gfm-strikethrough:0.22.0'
+    implementation 'org.commonmark:commonmark-ext-autolink:0.22.0'
+
+    // 内嵌 HTML 解析。README 里大量出现 <p align="center">、<img>、<details>，
+    // 这些用正则处理会错得很离谱（属性带引号、自闭合、嵌套），
+    // 必须用真正的 HTML 解析器。
+    implementation 'org.jsoup:jsoup:1.17.2'
+
+
+    testImplementation 'junit:junit:4.13.2'
+}

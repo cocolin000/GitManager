@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  FileProvider 路径声明（规范 D.8）。
+  只暴露外部私有目录下的 logs/：导出日志需要让接收方 App 读到文件，
+  但绝不能把整个目录树都暴露出去。
+  external-files-path 对应 getExternalFilesDir(null)，
+  files-path 对应 filesDir（内部运行日志的兜底路径）。
+-->
+<paths>
+    <external-files-path
+        name="crash_logs"
+        path="logs/crash/" />
+    <files-path
+        name="runtime_logs"
+        path="logs/runtime/" />
+</paths>

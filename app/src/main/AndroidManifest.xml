@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <uses-permission android:name="android.permission.INTERNET"/>
+
+    <!-- 本地仓库需要真实的文件路径来跑 JGit。
+         SAF 给的是 content:// URI，没有路径，JGit 无法在其上创建 .git/objects。
+         所以必须申请「所有文件访问权限」：
+           - Android 11+ 用 MANAGE_EXTERNAL_STORAGE（需引导用户去系统设置授权）
+           - Android 10 及以下用传统的 READ/WRITE_EXTERNAL_STORAGE
+         注意 MANAGE_EXTERNAL_STORAGE 属于敏感权限，Google Play 上架需单独申报用途。 -->
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="29" />
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
+        tools:ignore="ScopedStorage" />
+    <application
+        android:name=".GitManagerApp"
+        android:label="GitManager"
+        android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:configChanges="orientation|screenSize|keyboardHidden">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>
+
+        <!-- 日志导出（规范 D.8）：FileProvider 把私有目录里的文件
+             以 content:// 形式临时授权给接收方 App -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+    </application>
+</manifest>

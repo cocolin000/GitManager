@@ -1,0 +1,592 @@
+package com.gitmanager
+
+import android.content.Intent
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.gitmanager.data.AppLog
+import com.gitmanager.data.LocalRepoStore
+import com.gitmanager.data.TokenStore
+import com.gitmanager.github.Repo
+import com.gitmanager.theme.schemeFor
+import com.gitmanager.ui.*
+
+class MainActivity : ComponentActivity() {
+
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val tokenStore = TokenStore(applicationContext)
+        val settings = com.gitmanager.data.SettingsStore(applicationContext)
+
+        setContent {
+            val dark = isSystemInDarkTheme()
+            // 主题色是可变状态：在 AppearanceScreen 里改完要立刻生效，
+            // 所以用 mutableStateOf 承载，而不是每次重建 Activity
+            var accent by remember { mutableStateOf(settings.accent) }
+
+            // 规范 §2.1：颜色只从主题的 colorScheme 取，各页面不得直接引用色板
+            MaterialTheme(colorScheme = schemeFor(seed = accent.color, dark = dark)) {
+                AppRoot(
+                    tokenStore = tokenStore,
+                    accent = accent,
+                    onAccentChange = { v ->
+                        accent = v
+                        settings.accent = v
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppRoot(
+    tokenStore: TokenStore,
+    accent: com.gitmanager.theme.AccentOption,
+    onAccentChange: (com.gitmanager.theme.AccentOption) -> Unit,
+) {
+
+    // session 每退出/切换账号就 +1。
+    // ViewModel 挂在 Activity 的 ViewModelStore 上，仅靠 loggedIn 切 UI 不会销毁它，
+    // 结果就是：A 退出 → B 登录 → 屏幕上还是 A 的仓库。用 key 强制换新实例。
+    var session by remember { mutableIntStateOf(0) }
+    var loggedIn by remember { mutableStateOf(tokenStore.isLoggedIn()) }
+
+    if (!loggedIn) {
+        val vm: LoginViewModel = viewModel(
+            key = "login-$session",
+            factory = viewModelFactory { initializer { LoginViewModel(tokenStore) } },
+        )
+        val state by vm.state.collectAsState()
+
+        LaunchedEffect(state) {
+            if (state is LoginState.Success) loggedIn = true
+        }
+
+        LoginScreen(
+            state = state,
+            onStart = vm::startLogin,
+            onCancel = vm::cancel,
+            onPatLogin = vm::loginWithPat,
+            onDiagnose = vm::diagnose,
+        )
+    } else {
+        LoggedInApp(
+            tokenStore = tokenStore,
+            session = session,
+            accent = accent,
+            onAccentChange = onAccentChange,
+            onLoggedOut = {
+                session += 1
+                loggedIn = false
+            },
+            onSessionRestart = { session += 1 },
+        )
+    }
+}
+
+/**
+ * 登录后的主界面：底栏三 Tab + 详情页。
+ *
+ * 导航用手写状态而不是 Navigation-Compose：
+ * 目前只有「列表 → 详情」一层，引入导航库会让返回栈多一层需要验证的抽象。
+ * 层级语义严格按规范附录 H 的七层模型实现。
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LoggedInApp(
+    tokenStore: TokenStore,
+    session: Int,
+    accent: com.gitmanager.theme.AccentOption,
+    onAccentChange: (com.gitmanager.theme.AccentOption) -> Unit,
+    onLoggedOut: () -> Unit,
+    onSessionRestart: () -> Unit,
+) {
+    val vm: RepoViewModel = viewModel(
+        key = "repo-$session",
+        factory = viewModelFactory { initializer { RepoViewModel(tokenStore) } },
+    )
+
+    // 本地仓库页的 ViewModel。持有一个打开的 GitRepo，所以生命周期必须
+    // 与登录会话绑定（key 带 session），避免换账号后残留旧仓库句柄。
+    // LocalContext 要在 composable 环境里取，所以先拿到 applicationContext
+    val appCtx = LocalContext.current.applicationContext
+    val localVm: LocalRepoViewModel = viewModel(
+        key = "local-$session",
+        factory = viewModelFactory {
+            initializer {
+                LocalRepoViewModel(
+                    store = LocalRepoStore(appCtx),
+                    // 用 lambda 而不是传当前 token 值：账号切换后 token 会变
+                    tokenProvider = { tokenStore.token() },
+                )
+            }
+        },
+    )
+    val state by vm.state.collectAsState()
+    val account by vm.account.collectAsState()
+    val avatar by vm.accountAvatar.collectAsState()
+    val createState by vm.create.collectAsState()
+
+    val context = LocalContext.current
+    // Application 实例：日志页需要它拿到 LogFileStore
+    val app = context.applicationContext as com.gitmanager.GitManagerApp
+
+    /**
+     * 导出日志走系统分享（规范 D.8）。
+     *
+     * 不把路径塞给用户，因为 /data/data/... 这种路径对普通用户等于不存在。
+     * 失败时明确提示，不静默 —— 用户以为导出成功、实际没拿到文件
+     * 会让整个反馈流程失效。
+     */
+    fun shareLogs(fileName: String, subject: String, content: String) {
+        if (content.isBlank()) {
+            android.widget.Toast.makeText(context, "没有可导出的日志", android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
+        val full = com.gitmanager.data.LogExporter.deviceHeader(context) + "\n" + content
+        val intent = com.gitmanager.data.LogExporter.buildShareIntent(
+            context = context,
+            fileName = fileName,
+            content = full,
+            subject = subject,
+        )
+        if (intent == null) {
+            android.widget.Toast.makeText(context, "导出失败，请改用复制", android.widget.Toast.LENGTH_LONG).show()
+            return
+        }
+        runCatching {
+            context.startActivity(Intent.createChooser(intent, subject))
+        }.onFailure {
+            android.widget.Toast.makeText(context, "没有可用的分享应用", android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
+
+    // enum 不能直接交给 rememberSaveable（Bundle 不认任意类型，
+    // 部分版本会抛 IllegalArgumentException）。存 name 字符串最稳。
+    var tab by rememberSaveable(stateSaver = AppTabSaver) {
+        mutableStateOf(AppTab.Remote)
+    }
+    // 当前打开的仓库； 表示在列表页
+    var openedRepo by remember { mutableStateOf<Repo?>(null) }
+    // 长按菜单的目标仓库（远端列表）
+    var repoMenu by remember { mutableStateOf<Repo?>(null) }
+    // 操作结果的一次性提示
+    var repoToast by remember { mutableStateOf<String?>(null) }
+    var showLogoutConfirm by remember { mutableStateOf(false) }
+    // 「我的」页的子页面。用局部状态而不是全局导航库：只在 Mine tab 内部跳转
+    var minePage by remember { mutableStateOf(MinePage.Root) }
+
+    // 账号列表用 session/minePage 作 key 重新读取：
+    // 切换或删除后这两个值会变，否则页面一直显示改动前的列表
+    val accounts = remember(session, minePage) { tokenStore.accounts() }
+    // 尚未实现的入口，点了给出明确提示而不是静默无响应
+    var pending by remember { mutableStateOf<String?>(null) }
+    // 打不开链接时给出提示，不允许静默失败（规范 §7.6）
+    var openFailed by remember { mutableStateOf(false) }
+    val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
+
+    // ---- 第 5 层：详情页返回 ----
+    // 详情页在整个 Scaffold 之外单独渲染，所以这里只需处理列表页的返回。
+    val current = openedRepo
+    if (current != null) {
+        val detailVm: RepoDetailViewModel = viewModel(
+            key = "detail-${current.id}-$session",
+            factory = viewModelFactory { initializer { RepoDetailViewModel(tokenStore, current) } },
+        )
+        val detailUi by detailVm.ui.collectAsState()
+
+        // 链接打不开时用 Snackbar 提示：详情页是独立渲染的分支，
+        // 没有 Scaffold 承载，所以这里套一个最小宿主
+        val snackbarHost = remember { SnackbarHostState() }
+        LaunchedEffect(openFailed) {
+            if (openFailed) {
+                snackbarHost.showSnackbar("无法打开链接，请检查是否安装了浏览器")
+                openFailed = false
+            }
+        }
+
+        Scaffold(
+            snackbarHost = { SnackbarHost(snackbarHost) },
+        ) { _ ->
+            // 链接/下载统一出口：打不开不能静默（规范 §7.6）
+            val openUrl: (String) -> Unit = { url ->
+                openFailed = runCatching { uriHandler.openUri(url) }.isFailure
+            }
+
+            // 返回：先让子页面消费（文件→目录、详情→列表），
+            // 子页面都处理不了才退出仓库详情页。
+            val back: () -> Unit = {
+                if (!detailVm.navigateBack()) openedRepo = null
+            }
+
+            val branch = detailUi.selectedBranch ?: current.defaultBranch
+            when (detailUi.page) {
+                DetailPage.Home -> RepoDetailScreen(
+                    repo = current,
+                    ui = detailUi,
+                    onBack = { openedRepo = null },
+                    onRetry = detailVm::loadAll,
+                    onOpenCommit = detailVm::openCommit,
+                    onCloseCommit = detailVm::closeCommit,
+                    onOpenUrl = openUrl,
+                    onOpenReleases = { detailVm.navigateTo(DetailPage.Releases) },
+                    onOpenCode = { detailVm.navigateTo(DetailPage.Code) },
+                    onOpenCommits = { detailVm.navigateTo(DetailPage.Commits) },
+                    onSelectBranch = detailVm::selectBranch,
+                    onRefreshBranches = detailVm::refreshBranches,
+                )
+
+                DetailPage.Releases -> ReleasesScreen(
+                    repoName = current.name,
+                    repoFullName = current.fullName,
+                    ui = detailUi,
+                    onBack = back,
+                    onOpenRelease = detailVm::openRelease,
+                    onRetry = detailVm::loadAll,
+                    onOpenUrl = openUrl,
+                )
+
+                DetailPage.ReleaseDetail -> {
+                    val release = detailUi.openedReleaseId?.let { detailUi.releaseById(it) }
+                    if (release == null) {
+                        // release 列表被刷新掉了：回到列表，不要停在空白页
+                        LaunchedEffect(Unit) { detailVm.navigateBack() }
+                    } else {
+                        ReleaseDetailScreen(
+                            repoName = current.name,
+                            repoFullName = current.fullName,
+                            release = release,
+                            isLatest = release.id == detailUi.latestRelease?.id,
+                            onBack = back,
+                            onOpenUrl = openUrl,
+                            deleting = detailUi.deletingRelease,
+                            onDeleteRelease = { detailVm.deleteRelease(release.id) },
+                            onClearDeleteResult = detailVm::clearDeletingRelease,
+                            onDeleted = { detailVm.navigateBack() },
+                        )
+                    }
+                }
+
+
+                DetailPage.Code -> CodeScreen(
+                    repoName = current.name,
+                    branch = branch,
+                    ui = detailUi,
+                    onBack = back,
+                    onOpenEntry = detailVm::openCodeEntry,
+                    onGoPath = detailVm::loadCode,
+                    onRetry = { detailVm.loadCode(detailUi.codePath) },
+                    onCloseFile = detailVm::closeFile,
+                )
+
+                DetailPage.Commits -> CommitsScreen(
+                    repoName = current.name,
+                    branch = branch,
+                    ui = detailUi,
+                    onBack = back,
+                    onOpenCommit = detailVm::openCommit,
+                    onCloseCommit = detailVm::closeCommit,
+                    onSelectBranch = detailVm::selectBranch,
+                    onRetry = { detailVm.loadCommits(detailUi.selectedBranch) },
+                )
+            }
+        }
+        return
+    }
+
+    // ---- 第 6 层：非首页 tab 按返回切回远端 ----
+    // 第 7 层（双击退出）用系统默认行为，不拦截。
+    // 「我的」子页面要先消费返回（日志/账号管理 → 我的），
+    // 否则按返回会直接从子页面跳回仓库列表，层级显得很怪
+    BackHandler(enabled = minePage != MinePage.Root) { minePage = MinePage.Root }
+    BackHandler(enabled = minePage == MinePage.Root && tab != AppTab.Remote) {
+        tab = AppTab.Remote
+    }
+
+    if (showLogoutConfirm) {
+        AlertDialog(
+            onDismissRequest = { showLogoutConfirm = false },
+            title = { Text("退出当前账号？") },
+            text = {
+                // 多账号下必须讲清楚"只退这一个"，否则用户会担心其他账号被一起清掉
+                Text(
+                    if (accounts.size > 1) {
+                        "将移除 ${account} 的登录凭据，其他已保存的账号不受影响。"
+                    } else {
+                        "将清除本机保存的登录凭据，下次需要重新授权。"
+                    },
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showLogoutConfirm = false
+                    val login = tokenStore.currentLogin()
+                    val stillLoggedIn = if (login != null) {
+                        tokenStore.removeAccount(login)
+                    } else {
+                        vm.logout(); false
+                    }
+                    if (stillLoggedIn) onSessionRestart() else onLoggedOut()
+                }) { Text("退出", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLogoutConfirm = false }) { Text("取消") }
+            },
+        )
+    }
+
+    pending?.let { name ->
+        AlertDialog(
+            onDismissRequest = { pending = null },
+            title = { Text(name) },
+            text = { Text("这个页面还没做，下一步会补上。") },
+            confirmButton = {
+                TextButton(onClick = { pending = null }) { Text("知道了") }
+            },
+        )
+    }
+
+    // 创建仓库向导是模态流程：进入后整屏接管，
+    // 不渲染 Tab 内容，避免底栏和切 Tab 把它顶掉或叠两层 Scaffold
+    if (createState !is CreateRepoState.Idle) {
+        CreateRepoScreen(
+            state = createState,
+            ownerLogin = account,
+            onClose = vm::cancelCreate,
+            onBasicsChange = vm::updateBasics,
+            onNext = vm::toConfig,
+            onBackStep = vm::backToBasics,
+            onConfigChange = { p, r, g, l, clear ->
+                vm.updateConfig(
+                    private = p,
+                    addReadme = r,
+                    gitignore = g,
+                    license = l,
+                    clearLicense = clear,
+                )
+            },
+            onSubmit = vm::submitCreate,
+            onRetryAfterLogin = { vm.cancelCreate(); showLogoutConfirm = true },
+        )
+        return
+    }
+
+    // 操作结果的 Snackbar 宿主。必须挂在 Scaffold 上才可见 ——
+    // 只在末尾 showSnackbar 而没有 host 的话，提示会静默丢掉
+    val repoSnackbar = remember { SnackbarHostState() }
+    LaunchedEffect(repoToast) {
+        repoToast?.let {
+            repoSnackbar.showSnackbar(it)
+            repoToast = null
+        }
+    }
+
+    Scaffold(
+        snackbarHost = { SnackbarHost(repoSnackbar) },
+        topBar = {
+            TopAppBar(
+                title = {
+                    Text(
+                        tab.label,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+                actions = {
+                    if (tab == AppTab.Remote) {
+                        // 新建仓库放在刷新左边：惯例是"创建"在右、
+                        // "刷新"最右，但这里刷新是高频操作，放最右更顺手
+                        IconButton(
+                            onClick = vm::startCreate,
+                            // 向导已打开时不再响应，避免叠加
+                            enabled = createState is CreateRepoState.Idle,
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = "新建仓库")
+                        }
+                        IconButton(
+                            onClick = vm::load,
+                            // 加载中禁用，避免连点造成请求叠加（规范 §6.4）
+                            enabled = state !is RepoListState.Loading,
+                        ) {
+                            Icon(Icons.Default.Refresh, contentDescription = "刷新")
+                        }
+                    }
+                },
+            )
+        },
+        bottomBar = {
+            NavigationBar {
+                AppTab.entries.forEach { t ->
+                    NavigationBarItem(
+                        selected = tab == t,
+                        onClick = { tab = t },
+                        icon = { Icon(t.icon, contentDescription = t.label) },
+                        label = { Text(t.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    )
+                }
+            }
+        },
+    ) { padding ->
+        // 用 padding 而不是再套一层 Box：三个页面各自管理滚动，
+        // 外层加滚动容器会破坏 LazyColumn 的回收
+        Box(
+            Modifier.padding(padding).fillMaxSize(),
+        ) {
+            when (tab) {
+                AppTab.Remote -> RepoScreenContent(
+                    state = state,
+                    onReload = vm::load,
+                    onLoadMore = vm::loadMore,
+                    onRepoClick = { openedRepo = it },
+                    onRelogin = { showLogoutConfirm = true },
+                    onRepoLongClick = { repoMenu = it },
+                )
+
+                AppTab.Local -> LocalRepoScreen(
+                    vm = localVm,
+                    // 已加载的远端仓库列表：clone 时可直接选，免手打地址。
+                    // 只取成功加载后的列表；加载中/失败时给空表，
+                    // 用户仍可手打地址，功能不受影响
+                    remoteRepos = (state as? RepoListState.Loaded)?.repos.orEmpty(),
+                )
+
+                AppTab.Mine -> when (minePage) {
+                    MinePage.Root -> MineScreen(
+                        account = AccountInfo(
+                            login = account ?: "未登录",
+                            avatarUrl = avatar,
+                            subtitle = null,
+                        ),
+                        onAccountManage = { minePage = MinePage.Accounts },
+                        crashSubtitle = runCatching {
+                            app.logFiles.crashFiles().size
+                        }.getOrDefault(0).takeIf { it > 0 }?.let { "$it 次崩溃记录" },
+                        onCrashLogs = { minePage = MinePage.CrashLogs },
+                        onRuntimeLogs = { minePage = MinePage.RuntimeLogs },
+                        onSettings = { minePage = MinePage.Settings },
+                    )
+
+                    MinePage.Accounts -> AccountsScreen(
+                        accounts = accounts,
+                        currentLogin = tokenStore.currentLogin(),
+                        onBack = { minePage = MinePage.Root },
+                        onSwitch = { login ->
+                            if (tokenStore.switchTo(login)) {
+                                // 必须重建整个会话：ViewModel 挂在 Activity 上，
+                                // 只换 token 不会触发它们重新加载，屏幕上还是旧账号的数据
+                                onSessionRestart()
+                            }
+                        },
+                        onRemove = { login ->
+                            val stillLoggedIn = tokenStore.removeAccount(login)
+                            if (stillLoggedIn) {
+                                onSessionRestart()
+                            } else {
+                                onLoggedOut()
+                            }
+                        },
+                        onAdd = { minePage = MinePage.Login },
+                    )
+
+                    MinePage.CrashLogs -> LogsScreen(
+                        kind = LogKind.Crash,
+                        fileStore = app.logFiles,
+                        onBack = { minePage = MinePage.Root },
+                        onExport = { content -> shareLogs("crash-logs.txt", "Git 管理器 崩溃日志", content) },
+                    )
+
+                    MinePage.RuntimeLogs -> LogsScreen(
+                        kind = LogKind.Runtime,
+                        fileStore = app.logFiles,
+                        onBack = { minePage = MinePage.Root },
+                        onExport = { content -> shareLogs("runtime-logs.txt", "Git 管理器 运行日志", content) },
+                    )
+
+                    MinePage.Settings -> SettingsScreen(
+                        onBack = { minePage = MinePage.Root },
+                        onAppearance = { minePage = MinePage.Appearance },
+                        accent = accent,
+                    )
+
+                    MinePage.Appearance -> AppearanceScreen(
+                        accent = accent,
+                        onAccentChange = onAccentChange,
+                        onBack = { minePage = MinePage.Settings },
+                    )
+
+                    MinePage.Login -> {
+                        // 新增账号走完整登录流程
+                        AddAccountScreen(
+                            tokenStore = tokenStore,
+                            onDone = { ok ->
+                                minePage = MinePage.Root
+                                // 无论成功还是放弃都重建会话：
+                                // 新增期间当前 token 槽位被清空过，已有 ViewModel
+                                // 可能读到过 null 并进入错误态。重建一次最省心，
+                                // 也避免"放弃后列表显示加载失败"的怪现象。
+                                onSessionRestart()
+                                if (!ok) {
+                                    AppLog.i("Accounts", "已取消新增账号")
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    // 远端仓库长按菜单
+    repoMenu?.let { target ->
+        RemoteRepoActionSheet(
+            repo = target,
+            onDismiss = { repoMenu = null },
+            onDelete = {
+                repoMenu = null
+                vm.deleteRepo(target) { _, msg -> repoToast = msg }
+            },
+            onRename = { newName ->
+                repoMenu = null
+                vm.updateRepo(target, newName = newName) { _, msg -> repoToast = msg }
+            },
+            onToggleVisibility = { makePrivate ->
+                repoMenu = null
+                vm.updateRepo(target, private = makePrivate) { _, msg -> repoToast = msg }
+            },
+        )
+    }
+
+}
+
+/** 「我的」页的子页面层级。*/
+private enum class MinePage { Root, Accounts, CrashLogs, RuntimeLogs, Login, Settings, Appearance }
+
+/**
+ * enum 不能直接交给 rememberSaveable：Bundle 不认任意类型，
+ * 部分版本会抛 IllegalArgumentException。存 name 字符串最稳。
+ */
+private val AppTabSaver: androidx.compose.runtime.saveable.Saver<AppTab, String> =
+    androidx.compose.runtime.saveable.Saver(
+        save = { it.name },
+        restore = { name -> AppTab.entries.firstOrNull { it.name == name } ?: AppTab.Remote },
+    )

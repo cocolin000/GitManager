@@ -1,0 +1,15 @@
+# 由 GitManager 生成的 Android 工程 忽略规则
+*.iml
+.gradle/
+local.properties
+.idea/
+.DS_Store
+build/
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+*.ap_
+*.dex
+output.json
