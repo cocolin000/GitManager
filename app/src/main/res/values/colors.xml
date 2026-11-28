@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 应用图标底色：设计要求是黑底白字 -->
+    <color name="ic_launcher_background">#FF000000</color>
+</resources>

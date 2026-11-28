@@ -12,8 +12,10 @@ android {
         applicationId 'com.gitmanager'
         minSdk 26
         targetSdk 34
-        versionCode 13
-        versionName "0.13.0"
+        // 版本号约定：1.0.x 起逐步递增，versionCode 必须单调递增
+        // （Android 不允许安装 versionCode 更小的包，降级只能卸载重装）
+        versionCode 100
+        versionName "1.0.0"
         // 从 gradle.properties 或命令行 -PGITHUB_CLIENT_ID=xxx 注入
         buildConfigField "String", "GITHUB_CLIENT_ID", "\"${project.findProperty('GITHUB_CLIENT_ID') ?: ""}\""
     }
@@ -78,4 +80,7 @@ dependencies {
 
 
     testImplementation 'junit:junit:4.13.2'
+    // UpdateViewModel 的每日节流用 viewModelScope + 可注入时钟，
+    // 需要 runTest 控制协程调度才能断言"调用了几次"
+    testImplementation 'org.jetbrains.kotlinx:kotlinx-coroutines-test:1.7.3'
 }

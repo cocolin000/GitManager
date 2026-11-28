@@ -74,7 +74,11 @@ sealed interface CreateRepoState {
         CreateRepoState
 }
 
-class RepoViewModel(private val tokenStore: TokenStore) : ViewModel() {
+class RepoViewModel(
+    private val tokenStore: TokenStore,
+    /** 操作成功后是否自动重新拉取列表。由设置页的开关控制。*/
+    private val autoRefresh: () -> Boolean = { true },
+) : ViewModel() {
 
     private val _state = MutableStateFlow<RepoListState>(RepoListState.Loading)
     val state: StateFlow<RepoListState> = _state.asStateFlow()
@@ -280,6 +284,9 @@ class RepoViewModel(private val tokenStore: TokenStore) : ViewModel() {
                     )
                 }
                 onDone(true, "已删除 ${repo.name}")
+                // 本地先移除只是乐观更新：GitHub 那边的关联数据（fork 关系、
+                // 转移记录）可能让列表整体顺序变化，重新拉一次才是真实状态
+                refreshAfterMutation()
             } catch (e: AuthError) {
                 AppLog.w(TAG, "删除仓库失败", e)
                 onDone(false, e.message ?: "删除失败")
@@ -321,6 +328,7 @@ class RepoViewModel(private val tokenStore: TokenStore) : ViewModel() {
                     else -> if (private == true) "已设为私有" else "已设为公开"
                 }
                 onDone(true, what)
+                refreshAfterMutation()
             } catch (e: AuthError) {
                 AppLog.w(TAG, "更新仓库失败", e)
                 onDone(false, e.message ?: "更新失败")
@@ -329,6 +337,25 @@ class RepoViewModel(private val tokenStore: TokenStore) : ViewModel() {
                 onDone(false, "更新失败：${e.message}")
             }
         }
+    }
+
+    /**
+     * 变更类操作成功后的自动刷新。
+     *
+     * 本地列表在 deleteRepo / updateRepo 里已经做了乐观更新，
+     * 但那只覆盖了"我们以为会变的部分"。真实列表还受 fork 数、
+     * 更新时间排序、服务端其他状态影响，不重新拉一次，
+     * 用户看到的就是一份"看起来对但其实是猜的"数据。
+     *
+     * 用 load() 而不是重新发一次分页请求：变更后页码很可能已经错位
+     * （删掉一个仓库，第 2 页的数据就整体前移了）。
+     */
+    private fun refreshAfterMutation() {
+        if (!autoRefresh()) {
+            AppLog.i(TAG, "自动刷新已关闭，跳过变更后的列表刷新")
+            return
+        }
+        load()
     }
 
     fun logout() {

@@ -12,6 +12,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -33,6 +37,19 @@ fun SettingsScreen(
     onBack: () -> Unit,
     onAppearance: () -> Unit,
     accent: AccentOption,
+    autoRefreshRemote: Boolean,
+    onAutoRefreshRemoteChange: (Boolean) -> Unit,
+    hasSafetyPassword: Boolean,
+    onSafetyPassword: () -> Unit,
+    onOpenUrl: (String) -> Unit,
+    /** 当前安装的版本名，如 "0.13.0"，直接展示给用户 */
+    currentVersion: String,
+    /** 检查更新的当前状态 */
+    updateState: UpdateUiState,
+    /** 点「检查更新」*/
+    onCheckUpdate: () -> Unit,
+    /** 用户看完结果后关闭 */
+    onDismissUpdateResult: () -> Unit,
 ) {
     BackHandler(enabled = true, onBack = onBack)
 
@@ -74,11 +91,171 @@ fun SettingsScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                    Icon(
+                        Icons.Default.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            Card(
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("操作后自动刷新", style = MaterialTheme.typography.bodyLarge)
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            "远端仓库改名、改可见性、删除后自动重新拉取列表，不用手动点刷新",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    // Switch 自己带最小触控区，整行不再加 clickable：
+                    // 否则点文字和点开关会各触发一次，状态翻两下等于没变
+                    Switch(
+                        checked = autoRefreshRemote,
+                        onCheckedChange = onAutoRefreshRemoteChange,
+                    )
+                }
+            }
+
+            Card(
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().clickable(onClick = onSafetyPassword)
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        Icons.Default.Lock,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(Modifier.width(14.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("安全密码", style = MaterialTheme.typography.bodyLarge)
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            if (hasSafetyPassword) {
+                                "已设置 · 删除仓库、强制推送等高危操作需输入"
+                            } else {
+                                "未设置 · 高危操作当前无需额外验证"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (hasSafetyPassword) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+                    }
+                    Icon(
+                        Icons.Default.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            // 「关于」分组。开源地址放在这里而不是「我的」页：
+            // 它属于"关于这个应用"的信息，和设置是同一层级的事。
+            Card(
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth()
+                        .clickable(enabled = updateState !is UpdateUiState.Checking) {
+                            onCheckUpdate()
+                        }
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        Icons.Default.Refresh,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(Modifier.width(14.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("检查版本更新", style = MaterialTheme.typography.bodyLarge)
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            // 检查中要给出即时反馈，否则用户会连点
+                            if (updateState is UpdateUiState.Checking) {
+                                "正在检查…"
+                            } else {
+                                "当前版本 $currentVersion"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (updateState is UpdateUiState.Checking) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                        )
+                    }
+                }
+
+                Divider()
+
+                Row(
+                    Modifier.fillMaxWidth().clickable { onOpenUrl(OPEN_SOURCE_URL) }
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        Icons.Default.Info,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(Modifier.width(14.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("开源地址", style = MaterialTheme.typography.bodyLarge)
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            OPEN_SOURCE_URL,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Icon(
+                        Icons.Default.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
         }
     }
 }
+
+/**
+ * 项目仓库的 owner / name。
+ *
+ * 检查更新要知道去哪儿查 release，开源地址是同一个仓库 ——
+ * 拆成两个字符串很容易改一处忘一处（改了地址但更新还查旧仓库），
+ * 所以地址从这两个值拼出来，只有唯一来源。
+ */
+const val UPDATE_REPO_OWNER = "cocolin000"
+const val UPDATE_REPO_NAME = "GitManager"
+
+/** 项目开源地址。用户反馈问题时常常要报这个地址。*/
+const val OPEN_SOURCE_URL = "https://github.com/$UPDATE_REPO_OWNER/$UPDATE_REPO_NAME"
 
 /**
  * 外观设置页。

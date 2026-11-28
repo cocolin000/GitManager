@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  自适应图标（Android 8.0+）。
+
+  背景用纯黑实色而不是位图：黑底是设计要求，用 <color> 一层就够，
+  不必为每个密度各存一张纯色图（多 5 个文件且必然有色差）。
+
+  前景是白字 GM 的位图 —— 它不能矢量化成少的路径吗？
+  能，但把字体轮廓转成 path 需要专门的工具链，而这里 GM 只用在图标上、
+  不缩放到极端尺寸，位图已经足够清晰（最高密度 432px）。
+-->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/ic_launcher_background" />
+    <foreground android:drawable="@mipmap/ic_launcher_foreground" />
+    <monochrome android:drawable="@mipmap/ic_launcher_foreground" />
+</adaptive-icon>

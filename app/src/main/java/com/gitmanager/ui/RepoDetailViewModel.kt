@@ -160,6 +160,22 @@ class RepoDetailViewModel(
         loadReleases()
     }
 
+    /**
+     * 重新拉取发行版列表。
+     *
+     * 详情页的 ViewModel 挂在 Activity 上、按仓库 id 缓存，退出再进来拿到的是
+     * 同一个实例 —— 而 loadReleases 只在 init 里跑过一次。结果就是：
+     * 在别处（比如本地仓库的「发布」页签）发过 Release 之后回到这里，
+     * 列表还是旧的，非得杀掉 App 才会重新加载。
+     *
+     * 所以进入发行版页时要主动刷一次。已经是 Loading 状态说明有请求在飞，
+     * 不用再发一个重复的。
+     */
+    fun refreshReleases() {
+        if (_ui.value.releases is SectionState.Loading) return
+        loadReleases()
+    }
+
     private fun loadReleases() {
         viewModelScope.launch {
             _ui.update { it.copy(releases = SectionState.Loading) }

@@ -19,6 +19,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.saveable.rememberSaveable
+import kotlinx.coroutines.launch
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
@@ -47,6 +48,7 @@ class MainActivity : ComponentActivity() {
             MaterialTheme(colorScheme = schemeFor(seed = accent.color, dark = dark)) {
                 AppRoot(
                     tokenStore = tokenStore,
+                    settingsStore = settings,
                     accent = accent,
                     onAccentChange = { v ->
                         accent = v
@@ -61,9 +63,21 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun AppRoot(
     tokenStore: TokenStore,
+    settingsStore: com.gitmanager.data.SettingsStore,
     accent: com.gitmanager.theme.AccentOption,
     onAccentChange: (com.gitmanager.theme.AccentOption) -> Unit,
 ) {
+
+    // 安全密码是否已设置。用计数器的形式携带，改完密码后能触发重组，
+    // 设置页的"已设置/未设置"文案才会跟着变
+    var safetyPasswordVersion by remember { mutableIntStateOf(0) }
+    val hasSafetyPassword = remember(safetyPasswordVersion) {
+        settingsStore.hasSafetyPassword
+    }
+
+    // 自动刷新开关：读一次作为初值，改的时候同步写盘。
+    // 用 mutableStateOf 而不是直接读 Store：Compose 需要它可观察才会重组。
+    var autoRefreshRemote by remember { mutableStateOf(settingsStore.autoRefreshRemote) }
 
     // session 每退出/切换账号就 +1。
     // ViewModel 挂在 Activity 的 ViewModelStore 上，仅靠 loggedIn 切 UI 不会销毁它，
@@ -95,6 +109,18 @@ private fun AppRoot(
             session = session,
             accent = accent,
             onAccentChange = onAccentChange,
+            autoRefreshRemote = autoRefreshRemote,
+            onAutoRefreshRemoteChange = { v ->
+                autoRefreshRemote = v
+                settingsStore.autoRefreshRemote = v
+            },
+            settingsStore = settingsStore,
+            hasSafetyPassword = hasSafetyPassword,
+            safetyPasswordVersion = safetyPasswordVersion,
+            onSafetyPasswordChange = { safetyPasswordVersion += 1 },
+            verifySafetyPassword = { settingsStore.verifySafetyPassword(it) },
+            setSafetyPassword = { settingsStore.setSafetyPassword(it) },
+            clearSafetyPassword = { settingsStore.clearSafetyPassword() },
             onLoggedOut = {
                 session += 1
                 loggedIn = false
@@ -118,13 +144,56 @@ private fun LoggedInApp(
     session: Int,
     accent: com.gitmanager.theme.AccentOption,
     onAccentChange: (com.gitmanager.theme.AccentOption) -> Unit,
+    autoRefreshRemote: Boolean,
+    onAutoRefreshRemoteChange: (Boolean) -> Unit,
+    hasSafetyPassword: Boolean,
+    safetyPasswordVersion: Int,
+    onSafetyPasswordChange: () -> Unit,
+    verifySafetyPassword: (String) -> Boolean,
+    setSafetyPassword: (String) -> Unit,
+    clearSafetyPassword: () -> Unit,
+    settingsStore: com.gitmanager.data.SettingsStore,
     onLoggedOut: () -> Unit,
     onSessionRestart: () -> Unit,
 ) {
+    // autoRefresh 用 lambda 读取当前设置值而不是构造时快照：
+    // ViewModel 的 key 只绑 session，改了开关不会重建实例，
+    // 传值进去的话开关永远停留在打开 App 那一刻的取值
     val vm: RepoViewModel = viewModel(
         key = "repo-$session",
-        factory = viewModelFactory { initializer { RepoViewModel(tokenStore) } },
+        factory = viewModelFactory {
+            initializer { RepoViewModel(tokenStore, autoRefresh = { autoRefreshRemote }) }
+        },
     )
+
+    // 检查更新。key 不绑 session：更新检查与账号无关，
+    // 换账号没必要重查一次（每日一次的节流也不该被换账号重置）
+    val updateVm: UpdateViewModel = viewModel(
+        key = "update",
+        factory = viewModelFactory {
+            initializer {
+                UpdateViewModel(
+                    settings = settingsStore,
+                    currentVersion = BuildConfig.VERSION_NAME,
+                    checker = com.gitmanager.update.UpdateChecker(
+                        owner = UPDATE_REPO_OWNER,
+                        repo = UPDATE_REPO_NAME,
+                        // 有 token 就用：能提高 API 限额，没有也能查（公开仓库）
+                        tokenProvider = { tokenStore.token() },
+                    ),
+                )
+            }
+        },
+    )
+    val updateState by updateVm.state.collectAsState()
+    val pendingAutoUpdate by updateVm.pendingAutoUpdate.collectAsState()
+
+    // 整个登录后界面共用的协程作用域（Snackbar 之类的一次性动作）
+    val scope = rememberCoroutineScope()
+
+    // 每日首次进入时自动查一次。LaunchedEffect(Unit) 在本次 Activity
+    // 生命周期内只跑一次；跨次的"每天一次"由 ViewModel 里的日期判断保证
+    LaunchedEffect(Unit) { updateVm.autoCheckIfDue() }
 
     // 本地仓库页的 ViewModel。持有一个打开的 GitRepo，所以生命周期必须
     // 与登录会话绑定（key 带 session），避免换账号后残留旧仓库句柄。
@@ -256,15 +325,24 @@ private fun LoggedInApp(
                     onRefreshBranches = detailVm::refreshBranches,
                 )
 
-                DetailPage.Releases -> ReleasesScreen(
-                    repoName = current.name,
-                    repoFullName = current.fullName,
-                    ui = detailUi,
-                    onBack = back,
-                    onOpenRelease = detailVm::openRelease,
-                    onRetry = detailVm::loadAll,
-                    onOpenUrl = openUrl,
-                )
+                DetailPage.Releases -> {
+                    // 每次进入这一页都刷一次：列表可能已经在别处被改过
+                    // （本地仓库发布/删除 Release），而 ViewModel 是缓存复用的。
+                    // 关掉自动刷新的用户在这儿不刷 —— 省流量是关它的主要理由，
+                    // 页面上还有「重试」按钮可手动拉
+                    LaunchedEffect(Unit) {
+                        if (autoRefreshRemote) detailVm.refreshReleases()
+                    }
+                    ReleasesScreen(
+                        repoName = current.name,
+                        repoFullName = current.fullName,
+                        ui = detailUi,
+                        onBack = back,
+                        onOpenRelease = detailVm::openRelease,
+                        onRetry = detailVm::loadAll,
+                        onOpenUrl = openUrl,
+                    )
+                }
 
                 DetailPage.ReleaseDetail -> {
                     val release = detailUi.openedReleaseId?.let { detailUi.releaseById(it) }
@@ -283,6 +361,8 @@ private fun LoggedInApp(
                             onDeleteRelease = { detailVm.deleteRelease(release.id) },
                             onClearDeleteResult = detailVm::clearDeletingRelease,
                             onDeleted = { detailVm.navigateBack() },
+                            hasSafetyPassword = hasSafetyPassword,
+                            verifySafetyPassword = verifySafetyPassword,
                         )
                     }
                 }
@@ -468,6 +548,8 @@ private fun LoggedInApp(
                     // 只取成功加载后的列表；加载中/失败时给空表，
                     // 用户仍可手打地址，功能不受影响
                     remoteRepos = (state as? RepoListState.Loaded)?.repos.orEmpty(),
+                    hasSafetyPassword = hasSafetyPassword,
+                    verifySafetyPassword = verifySafetyPassword,
                 )
 
                 AppTab.Mine -> when (minePage) {
@@ -522,10 +604,43 @@ private fun LoggedInApp(
                         onExport = { content -> shareLogs("runtime-logs.txt", "Git 管理器 运行日志", content) },
                     )
 
-                    MinePage.Settings -> SettingsScreen(
-                        onBack = { minePage = MinePage.Root },
-                        onAppearance = { minePage = MinePage.Appearance },
-                        accent = accent,
+                    MinePage.Settings -> {
+                        SettingsScreen(
+                            onBack = { minePage = MinePage.Root },
+                            onAppearance = { minePage = MinePage.Appearance },
+                            accent = accent,
+                            autoRefreshRemote = autoRefreshRemote,
+                            onAutoRefreshRemoteChange = onAutoRefreshRemoteChange,
+                            hasSafetyPassword = hasSafetyPassword,
+                            onSafetyPassword = { minePage = MinePage.SafetyPassword },
+                            currentVersion = BuildConfig.VERSION_NAME,
+                            updateState = updateState,
+                            onCheckUpdate = updateVm::manualCheck,
+                            onDismissUpdateResult = updateVm::clearResult,
+                            // 打不开不能静默（规范 §7.6）：NooB 常见，
+                            // 用户点了没反应会以为按钮坏了
+                            onOpenUrl = { url ->
+                                if (runCatching { uriHandler.openUri(url) }.isFailure) {
+                                    scope.launch {
+                                        repoSnackbar.showSnackbar("打不开链接，设备上没有可用的浏览器")
+                                    }
+                                }
+                            },
+                        )
+                    }
+
+                    MinePage.SafetyPassword -> SafetyPasswordScreen(
+                        onBack = { minePage = MinePage.Settings },
+                        hasPassword = hasSafetyPassword,
+                        verify = verifySafetyPassword,
+                        onSet = { pw ->
+                            setSafetyPassword(pw)
+                            onSafetyPasswordChange()
+                        },
+                        onClear = {
+                            clearSafetyPassword()
+                            onSafetyPasswordChange()
+                        },
                     )
 
                     MinePage.Appearance -> AppearanceScreen(
@@ -556,6 +671,53 @@ private fun LoggedInApp(
         }
     }
 
+    // 待验证安全密码的远端仓库删除目标
+    var pendingDeleteRepo: Repo? by remember { mutableStateOf(null) }
+
+    pendingDeleteRepo?.let { target ->
+        SafetyPasswordDialog(
+            title = "输入安全密码",
+            message = "删除远端仓库 ${target.fullName} 后无法恢复，此操作需要安全密码。",
+            verify = verifySafetyPassword,
+            onVerified = {
+                pendingDeleteRepo = null
+                vm.deleteRepo(target) { _, msg -> repoToast = msg }
+            },
+            onDismiss = { pendingDeleteRepo = null },
+        )
+    }
+
+    // 手动检查更新的结果展示（自动检查走下面的 pendingAutoUpdate，不在这里弹）
+    (updateState as? UpdateUiState.Result)?.let { r ->
+        UpdateResultDialog(
+            result = r.check,
+            onDismiss = updateVm::clearResult,
+            onOpenUrl = { url ->
+                if (runCatching { uriHandler.openUri(url) }.isFailure) {
+                    scope.launch {
+                        repoSnackbar.showSnackbar("打不开链接，设备上没有可用的浏览器")
+                    }
+                }
+            },
+            onRetry = updateVm::manualCheck,
+        )
+    }
+
+    // 自动检查发现新版本：不弹模态框打断用户，用 Snackbar 提示一次
+    LaunchedEffect(pendingAutoUpdate) {
+        val update = pendingAutoUpdate ?: return@LaunchedEffect
+        val action = repoSnackbar.showSnackbar(
+            message = "发现新版本 ${update.latestVersion}",
+            actionLabel = "查看",
+            withDismissAction = true,
+            duration = SnackbarDuration.Long,
+        )
+        if (action == SnackbarResult.ActionPerformed) {
+            runCatching { uriHandler.openUri(update.releaseUrl) }
+        }
+        updateVm.dismissPending()
+    }
+
     // 远端仓库长按菜单
     repoMenu?.let { target ->
         RemoteRepoActionSheet(
@@ -563,7 +725,12 @@ private fun LoggedInApp(
             onDismiss = { repoMenu = null },
             onDelete = {
                 repoMenu = null
-                vm.deleteRepo(target) { _, msg -> repoToast = msg }
+                // 删远端仓库不可恢复，且影响协作者：确认之后再要密码
+                if (hasSafetyPassword) {
+                    pendingDeleteRepo = target
+                } else {
+                    vm.deleteRepo(target) { _, msg -> repoToast = msg }
+                }
             },
             onRename = { newName ->
                 repoMenu = null
@@ -579,7 +746,7 @@ private fun LoggedInApp(
 }
 
 /** 「我的」页的子页面层级。*/
-private enum class MinePage { Root, Accounts, CrashLogs, RuntimeLogs, Login, Settings, Appearance }
+private enum class MinePage { Root, Accounts, CrashLogs, RuntimeLogs, Login, Settings, Appearance, SafetyPassword }
 
 /**
  * enum 不能直接交给 rememberSaveable：Bundle 不认任意类型，

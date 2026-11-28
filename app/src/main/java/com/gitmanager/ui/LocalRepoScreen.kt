@@ -72,6 +72,10 @@ fun LocalRepoScreen(
     vm: LocalRepoViewModel,
     /** 已登录账号的远端仓库，用于 clone 时直接选，省去手打地址 */
     remoteRepos: List<com.gitmanager.github.Repo> = emptyList(),
+    /** 是否设置了安全密码。未设置时高危操作只保留原有的确认框，不额外拦。*/
+    hasSafetyPassword: Boolean = false,
+    /** 校验安全密码。返回 true 表示通过。*/
+    verifySafetyPassword: (String) -> Boolean = { true },
 ) {
     val state by vm.state.collectAsState()
     val cloneState by vm.cloneProgress.collectAsState()
@@ -176,6 +180,8 @@ fun LocalRepoScreen(
                 vm.publishRelease(tag, title, body, draft, pre, files)
             },
             onDeleteRemoteBranch = { b -> vm.deleteRemoteBranch(b) },
+            hasSafetyPassword = hasSafetyPassword,
+            verifySafetyPassword = verifySafetyPassword,
         )
 
         is LocalUiState.EmptyRepo -> EmptyRepoContent(
@@ -524,6 +530,8 @@ private fun ReadyContent(
     onPush: (force: Boolean) -> Unit,
     onPushTags: () -> Unit,
     onFetchTags: () -> Unit,
+    hasSafetyPassword: Boolean,
+    verifySafetyPassword: (String) -> Boolean,
     onDeleteRemoteBranch: (branch: String) -> Unit,
     // ------------------------------------------------------------- 发布
     releaseBusy: Boolean,
@@ -707,6 +715,8 @@ private fun ReadyContent(
                     onUndoReset = onUndoReset,
                 )
                 "分支" -> BranchesTab(
+                    hasSafetyPassword = hasSafetyPassword,
+                    verifySafetyPassword = verifySafetyPassword,
                     state = state,
                     onCreate = onCreateBranch,
                     onCheckout = onCheckoutBranch,
@@ -725,6 +735,8 @@ private fun ReadyContent(
                     onFetchTags = onFetchTags,
                 )
                 "远程" -> RemotesTab(
+                    hasSafetyPassword = hasSafetyPassword,
+                    verifySafetyPassword = verifySafetyPassword,
                     state = state,
                     onSet = onSetRemote,
                     onRemove = onRemoveRemote,
@@ -1779,10 +1791,14 @@ private fun BranchesTab(
     onMerge: (String, Boolean) -> Unit,
     onRebase: (String) -> Unit,
     onDeleteRemote: (String) -> Unit,
+    hasSafetyPassword: Boolean,
+    verifySafetyPassword: (String) -> Boolean,
 ) {
     var showCreate by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<String?>(null) }
     var deleteTarget by remember { mutableStateOf<String?>(null) }
+    // 强制删除分支需要安全密码时的目标分支
+    var forceDeleteBranch: String? by remember { mutableStateOf(null) }
     var remoteDeleteTarget by remember { mutableStateOf<String?>(null) }
     var pendingCheckout by remember { mutableStateOf<String?>(null) }
     // 点分支行弹出操作菜单：切换/合并/变基/改名/删除都放这里，
@@ -1951,11 +1967,28 @@ private fun BranchesTab(
             },
             dismissButton = {
                 TextButton(onClick = {
-                    val n = name
+                    // 强制删除会丢掉未合并的提交，和其它高危操作同级
                     deleteTarget = null
-                    onDelete(n, true)
+                    if (hasSafetyPassword) {
+                        forceDeleteBranch = name
+                    } else {
+                        onDelete(name, true)
+                    }
                 }) { Text("强制删除", color = MaterialTheme.colorScheme.error) }
             },
+        )
+    }
+
+    forceDeleteBranch?.let { name ->
+        SafetyPasswordDialog(
+            title = "输入安全密码",
+            message = "强制删除分支 $name 会丢弃该分支上未合并的提交，此操作需要安全密码。",
+            verify = verifySafetyPassword,
+            onVerified = {
+                forceDeleteBranch = null
+                onDelete(name, true)
+            },
+            onDismiss = { forceDeleteBranch = null },
         )
     }
 
@@ -2290,6 +2323,8 @@ private fun RemotesTab(
     onFetch: () -> Unit,
     onPull: () -> Unit,
     onPush: (force: Boolean) -> Unit,
+    hasSafetyPassword: Boolean,
+    verifySafetyPassword: (String) -> Boolean,
 ) {
     var editing by remember { mutableStateOf<RemoteInfo?>(null) }
     var showAdd by remember { mutableStateOf(false) }
@@ -2467,6 +2502,22 @@ private fun RemotesTab(
     // ---- 强制推送确认 ----
     // 强推会覆盖远端历史，别人基于旧历史的工作会全部错乱，
     // 所以必须单独确认，且说清楚代价
+    // 强制推送通过确认框后，若设了安全密码还要再验一次
+    var forcePushPassword by remember { mutableStateOf(false) }
+
+    if (forcePushPassword) {
+        SafetyPasswordDialog(
+            title = "输入安全密码",
+            message = "强制推送会覆盖远端分支历史，此操作需要安全密码。",
+            verify = verifySafetyPassword,
+            onVerified = {
+                forcePushPassword = false
+                onPush(true)
+            },
+            onDismiss = { forcePushPassword = false },
+        )
+    }
+
     if (showForcePush) {
         AlertDialog(
             onDismissRequest = { showForcePush = false },
@@ -2482,7 +2533,7 @@ private fun RemotesTab(
             confirmButton = {
                 TextButton(onClick = {
                     showForcePush = false
-                    onPush(true)
+                    if (hasSafetyPassword) forcePushPassword = true else onPush(true)
                 }) { Text("强制推送", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {

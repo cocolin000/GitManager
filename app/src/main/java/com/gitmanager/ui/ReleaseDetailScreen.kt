@@ -53,8 +53,14 @@ fun ReleaseDetailScreen(
     onClearDeleteResult: () -> Unit = {},
     /** 删除成功：由上层退回列表 */
     onDeleted: () -> Unit = {},
+    /** 是否设置了安全密码 */
+    hasSafetyPassword: Boolean = false,
+    /** 校验安全密码 */
+    verifySafetyPassword: (String) -> Boolean = { true },
 ) {
     var confirmDelete by remember { mutableStateOf(false) }
+    // 删除确认框通过后，若设了安全密码再验一次
+    var askPassword by remember { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
 
     // 删除成功后返回列表：这里只负责"发出意图"，
@@ -312,13 +318,26 @@ fun ReleaseDetailScreen(
                 TextButton(
                     onClick = {
                         confirmDelete = false
-                        onDeleteRelease()
+                        if (hasSafetyPassword) askPassword = true else onDeleteRelease()
                     },
                 ) { Text("删除", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
                 TextButton(onClick = { confirmDelete = false }) { Text("取消") }
             },
+        )
+    }
+
+    if (askPassword) {
+        SafetyPasswordDialog(
+            title = "输入安全密码",
+            message = "删除发行版 ${release.displayName} 会移除它的说明和全部附件，此操作需要安全密码。",
+            verify = verifySafetyPassword,
+            onVerified = {
+                askPassword = false
+                onDeleteRelease()
+            },
+            onDismiss = { askPassword = false },
         )
     }
 
