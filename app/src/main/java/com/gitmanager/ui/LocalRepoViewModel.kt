@@ -12,6 +12,8 @@ import com.gitmanager.git.GitRemote
 import com.gitmanager.git.GitRepo
 import com.gitmanager.git.BranchInfo
 import com.gitmanager.git.IgnoreProfile
+import com.gitmanager.github.LicenseTemplate
+import com.gitmanager.github.LicenseText
 import com.gitmanager.git.OpenResult
 import com.gitmanager.git.OpResult
 import com.gitmanager.git.ResetMode
@@ -1115,6 +1117,76 @@ class LocalRepoViewModel(
 
     fun removeRemote(name: String) {
         mutate(okMessage = "已删除远程 $name", errPrefix = "删除远程失败") { r -> r.removeRemote(name) }
+    }
+
+    /**
+     * 写入 / 替换 LICENSE 文件。
+     *
+     * 为什么不是"修改仓库的许可证设置"：GitHub 的 license 字段是从
+     * 仓库里的 LICENSE 文件**推断**出来的只读属性，没有任何 API 能直接改它
+     * （PATCH /repos 的参数表里没有 license / license_template）。
+     * 所以想换许可证，唯一可行的路径就是改这个文件。
+     *
+     * 注意这不会自动提交：写文件只是产生一个工作区变更，
+     * 用户需要在提交页自己确认后提交并推送，与 .gitignore 的处理一致。
+     */
+    /**
+     * 当前仓库里的许可证文件名，没有则为 null。
+     *
+     * 直接读磁盘（readText 之类的都不涉及），所以同步返回即可，
+     * 不必绕 gitThread —— 这只是一次 exists() 检查。
+     */
+    val licenseFileName: String?
+        get() = repo?.licenseFileName()
+
+    fun writeLicense(template: LicenseTemplate, year: String, holder: String) {
+        val r = repo ?: return
+        if (_state.value !is LocalUiState.Ready && _state.value !is LocalUiState.EmptyRepo) return
+
+        val content = LicenseText.render(template, year, holder)
+        if (content == null) {
+            // 全文缺失是打包问题，不是用户操作问题，必须明确报出来，
+            // 绝不能静默写一个空文件让用户以为自己加上了
+            val cur = _state.value
+            if (cur is LocalUiState.Ready) {
+                _state.value = cur.copy(
+                    busy = false,
+                    message = "内置许可证全文缺失（${template.key}），无法写入",
+                )
+            }
+            AppLog.e(TAG, "许可证全文缺失：${template.key}")
+            return
+        }
+
+        viewModelScope.launch {
+            // 与 writeGitignore 一样：结果通过返回值带出，不落共享字段
+            val result = withContext(gitThread) {
+                runCatching {
+                    val name = r.writeLicense(content)
+                    Triple(name, r.status(), r.log(0, pageSize))
+                }
+            }
+            result.onSuccess { (name, st, log) ->
+                logLoaded = log.size
+                publish(st, log)
+                val msg = "已写入 $name（${template.displayName}），记得提交"
+                when (val cur = _state.value) {
+                    is LocalUiState.Ready -> _state.value = cur.copy(message = msg)
+                    is LocalUiState.EmptyRepo -> Unit
+                    else -> Unit
+                }
+                AppLog.i(TAG, "已写入许可证 $name: ${template.key}")
+            }.onFailure { e ->
+                val cur = _state.value
+                if (cur is LocalUiState.Ready) {
+                    _state.value = cur.copy(
+                        busy = false,
+                        message = "写入 LICENSE 失败：${friendlyError(e)}",
+                    )
+                }
+                AppLog.w(TAG, "写入 LICENSE 失败", e)
+            }
+        }
     }
 
     // ------------------------------------------------------- .gitignore / 重建

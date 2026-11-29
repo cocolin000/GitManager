@@ -11,6 +11,7 @@ import com.gitmanager.github.LicenseTemplate
 import com.gitmanager.github.GithubApiClient
 import com.gitmanager.github.GithubConfig
 import com.gitmanager.github.Repo
+import com.gitmanager.github.RepoDetailApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -307,11 +308,17 @@ class RepoViewModel(
         repo: Repo,
         newName: String? = null,
         private: Boolean? = null,
+        defaultBranch: String? = null,
         onDone: (Boolean, String) -> Unit,
     ) {
         viewModelScope.launch {
             try {
-                val updated = api.updateRepo(repo.fullName, newName = newName, private = private)
+                val updated = api.updateRepo(
+                    repo.fullName,
+                    newName = newName,
+                    private = private,
+                    defaultBranch = defaultBranch,
+                )
                 AppLog.i(TAG, "已更新仓库 ${repo.fullName} → ${updated.fullName}")
                 (_state.value as? RepoListState.Loaded)?.let { loaded ->
                     _state.value = loaded.copy(
@@ -325,6 +332,7 @@ class RepoViewModel(
                 val what = when {
                     newName != null && private != null -> "已更新名称和可见性"
                     newName != null -> "已重命名为 $newName"
+                    defaultBranch != null -> "默认分支已改为 $defaultBranch"
                     else -> if (private == true) "已设为私有" else "已设为公开"
                 }
                 onDone(true, what)
@@ -337,6 +345,24 @@ class RepoViewModel(
                 onDone(false, "更新失败：${e.message}")
             }
         }
+    }
+
+    /**
+     * 拉某个远端仓库的分支名列表。
+     *
+     * 给「设为默认分支」用：默认分支必须从已存在的分支里选，
+     * 手打会因为分支不存在被 GitHub 以 422 拒绝，而 422 的报错
+     * （"Validation Failed"）对用户没有任何指向性。
+     */
+    suspend fun branchNames(repo: Repo): List<String> {
+        val owner = repo.fullName.substringBefore('/')
+        val name = repo.fullName.substringAfter('/', repo.name)
+        // 一次取满 100 条：GitHub 分支接口上限就是 100/页，
+        // 再多要翻页，而"选默认分支"这个场景几乎不会看第二页
+        return RepoDetailApi(
+            config = GithubConfig(clientId = ""),
+            tokenProvider = { tokenStore.token() },
+        ).branches(owner, name, perPage = 100).map { it.name }
     }
 
     /**

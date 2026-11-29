@@ -149,6 +149,25 @@ class TokenStore private constructor(
 
     fun scope(): String? = read<String?> { it.getString(KEY_SCOPE, null) }
 
+    /**
+     * 当前 token 是否具备删除仓库的权限。
+     *
+     * 返回 `` 表示**无法判断**，调用方应当放行、让服务端裁决：
+     *   - PAT 登录时我们拿不到 scope（GitHub 不在登录响应里回传），存的是 null
+     *   - 老版本登录的账号也没记 scope
+     * 这两种情况都只能"试了才知道"，不能因为我们不知道就拦住用户。
+     *
+     * 只有明确记录了 scope 且不含 delete_repo 时，才返回 false —— 这种情况
+     * 确定性 403，提前拦住比让用户在确认对话框里打完仓库名再失败好得多。
+     */
+    fun canDeleteRepo(): Boolean? {
+        val s = scope() ?: return null
+        return s.split(',', ' ')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .any { it == "delete_repo" }
+    }
+
     // ==================== 多账号 ====================
 
     /** 所有已保存的账号（按加入时间正序）。*/

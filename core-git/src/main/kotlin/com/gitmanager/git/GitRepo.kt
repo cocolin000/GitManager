@@ -47,6 +47,20 @@ class GitRepo private constructor(
         val PROTECTED_BRANCHES = setOf("main", "master")
 
         /**
+         * 许可证文件名查找顺序，与 GitHub 的识别顺序基本一致。
+         * 大写在前：社区惯例是 LICENSE，小写 license 只是少数。
+         */
+        private val LICENSE_CANDIDATES = listOf(
+            "LICENSE",
+            "LICENSE.md",
+            "LICENSE.txt",
+            "COPYING",
+            "COPYING.md",
+            "COPYING.txt",
+            "license",
+        )
+
+        /**
          * 多步操作开始前记录 HEAD 的自定义引用。
          *
          * 为什么不用 ORIG_HEAD：JGit 的 merge 只有在**成功**时才写 ORIG_HEAD，
@@ -766,6 +780,33 @@ class GitRepo private constructor(
 
     /** 是否已经存在 .gitignore */
     fun hasGitignore(): Boolean = File(workTree, ".gitignore").exists()
+
+    /**
+     * 写入 / 覆盖 LICENSE 文件，返回实际写入的文件名。
+     *
+     * 现有 LICENSE 一律覆盖：许可证不是"追加"关系，一个仓库同时挂着
+     * MIT 和 GPL 两份全文，法律上是自相矛盾的。要换许可证就是替换。
+     *
+     * 文件名保留仓库里已有的那个（LICENSE / LICENSE.md / LICENSE.txt / COPYING），
+     * 不要贸然新建一个 LICENSE 然后留下旧的 —— 那样会真的出现两份。
+     */
+    fun writeLicense(content: String): String {
+        require(content.isNotBlank()) { "许可证内容为空" }
+
+        val existing = LICENSE_CANDIDATES.firstOrNull { File(workTree, it).exists() }
+        val fileName = existing ?: "LICENSE"
+        val file = File(workTree, fileName)
+
+        // 统一 LF：CRLF 在 git diff 里会把整份文件标成改动
+        file.writeText(content.replace("\r\n", "\n").let {
+            if (it.endsWith("\n")) it else it + "\n"
+        })
+        return fileName
+    }
+
+    /** 当前仓库里的许可证文件名，没有则 null。*/
+    fun licenseFileName(): String? =
+        LICENSE_CANDIDATES.firstOrNull { File(workTree, it).exists() }
 
     private fun ignoreRulesFor(profile: IgnoreProfile): List<String> = when (profile) {
         IgnoreProfile.Android -> listOf(

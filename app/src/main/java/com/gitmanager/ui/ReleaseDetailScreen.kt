@@ -4,6 +4,13 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.platform.LocalContext
+
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -53,12 +60,51 @@ fun ReleaseDetailScreen(
     onClearDeleteResult: () -> Unit = {},
     /** 删除成功：由上层退回列表 */
     onDeleted: () -> Unit = {},
+    /** 编辑发行版的中途状态（含本地草稿） */
+    editing: EditReleaseState? = null,
+    /** 开始编辑（建草稿）。点「编辑」时调用 */
+    onBeginEdit: () -> Unit = {},
+    /** 放弃编辑，不提交任何改动 */
+    onCancelEdit: () -> Unit = {},
+    /** 保存草稿里的全部改动 */
+    onSaveEdit: () -> Unit = {},
+    /** 关闭保存结果提示 */
+    onClearEditResult: () -> Unit = {},
+    /** 以下都是改草稿，不发请求 */
+    onEditTitle: (String) -> Unit = {},
+    onEditBody: (String) -> Unit = {},
+    onEditDraftFlag: (Boolean) -> Unit = {},
+    onEditPrerelease: (Boolean) -> Unit = {},
+    onMarkAssetDeleted: (Long) -> Unit = {},
+    onUndoAssetDeleted: (Long) -> Unit = {},
+    onEditAssetName: (assetId: Long, newName: String) -> Unit = { _, _ -> },
+    onAddAssetFile: (java.io.File, String) -> Unit = { _, _ -> },
+    onRemovePendingAsset: (Int) -> Unit = {},
+    onStartRenameAsset: (Long) -> Unit = {},
+    onCancelRenameAsset: () -> Unit = {},
+    /** 检查某个名字是否与其它附件冲突 */
+    onCheckNameConflict: (name: String, exceptAssetId: Long?) -> Boolean = { _, _ -> false },
     /** 是否设置了安全密码 */
     hasSafetyPassword: Boolean = false,
     /** 校验安全密码 */
     verifySafetyPassword: (String) -> Boolean = { true },
 ) {
     var confirmDelete by remember { mutableStateOf(false) }
+    /**
+     * 编辑对话框是否展开。
+     *
+     * **只看 editing 一个状态源**，不另设本地开关。
+     * 之前这里是 `var showEdit by remember`，和 ViewModel 的 editingRelease
+     * 各管一半，点取消只清了 editingRelease 而 showEdit 还是 true：
+     * 对话框关不掉，且界面用一个临时空草稿渲染，所有输入进到 ViewModel
+     * 都被 `editingRelease ?: return` 吃掉 —— 表现就是"取消没反应，
+     * 之后也点不动任何东西"。派生状态不会出现这种不一致。
+     *
+     * saved != null 表示刚保存成功：此时也该关掉。
+     */
+    val showEdit = editing != null && editing.saved == null
+    // 选附件要读 content:// Uri，需要 Context
+    val context = LocalContext.current
     // 删除确认框通过后，若设了安全密码再验一次
     var askPassword by remember { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
@@ -76,6 +122,16 @@ fun ReleaseDetailScreen(
             snackbar.showSnackbar(it)
             onClearDeleteResult()
         }
+    }
+    // 保存成功：关掉表单并提示。失败则留在表单里，让用户能改了重试
+    LaunchedEffect(editing?.saved) {
+        if (editing?.saved != null) {
+            snackbar.showSnackbar("已保存")
+            onClearEditResult()
+        }
+    }
+    LaunchedEffect(editing?.error) {
+        editing?.error?.let { snackbar.showSnackbar(it) }
     }
     // 子页面必须接管返回键，否则按返回会直接退出整个仓库详情（规范附录 H.3）
     BackHandler(enabled = true) { onBack() }
@@ -106,6 +162,13 @@ fun ReleaseDetailScreen(
                     }
                 },
                 actions = {
+                    // 编辑放在删除左边：危险操作放最外侧，避免误触
+                    TextButton(
+                        onClick = onBeginEdit,
+                        enabled = deleting?.running != true,
+                    ) {
+                        Text("编辑", style = MaterialTheme.typography.labelLarge)
+                    }
                     // 这里管理的是"当前这个发行版"，所以提供的是删除。
                     // 用文字+错误色而不是图标：删除不可撤销，
                     // 不该做得像一个随手可点的图标按钮。
@@ -292,6 +355,290 @@ fun ReleaseDetailScreen(
                 }
             }
         }
+    }
+    // 用局部非空变量渲染：这样即使 editing 意外变 null 也只是不显示，
+    // 绝不会拿一个新建的空草稿去渲染一个"看起来能操作"的表单
+    val editState = editing
+    if (showEdit && editState != null) {
+        val st = editState
+        val draft = st.draft
+        val saving = st.saving
+
+        AlertDialog(
+            onDismissRequest = { if (!saving) onCancelEdit() },
+            title = { Text("编辑发行版") },
+            text = {
+                Column(
+                    Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    // tag 只读：PATCH 接口不接受 tag_name
+                    OutlinedTextField(
+                        value = release.tagName,
+                        onValueChange = {},
+                        label = { Text("标签") },
+                        readOnly = true,
+                        enabled = false,
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        supportingText = {
+                            Text(
+                                "标签不可修改。要换标签只能删掉这个发行版重建（会丢附件）",
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        },
+                    )
+                    OutlinedTextField(
+                        value = draft.title,
+                        onValueChange = onEditTitle,
+                        label = { Text("标题（可选）") },
+                        singleLine = true,
+                        enabled = !saving,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = draft.body,
+                        onValueChange = onEditBody,
+                        label = { Text("更新说明（可选）") },
+                        minLines = 4,
+                        enabled = !saving,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(draft.draft, onEditDraftFlag, enabled = !saving)
+                        Text("存为草稿", style = MaterialTheme.typography.bodySmall)
+                        Spacer(Modifier.width(12.dp))
+                        Checkbox(draft.prerelease, onEditPrerelease, enabled = !saving)
+                        Text("预发布", style = MaterialTheme.typography.bodySmall)
+                    }
+
+                    Spacer(Modifier.height(2.dp))
+                    Divider()
+                    Spacer(Modifier.height(2.dp))
+
+                    // ---------------- 附件（全部走草稿） ----------------
+                    Text("附件", style = MaterialTheme.typography.labelLarge)
+                    Text(
+                        "增删改名都在点「保存」后才生效，取消则不作任何改动",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+
+                    if (draft.assets.isEmpty()) {
+                        Text(
+                            "还没有附件",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+
+                    draft.assets.forEachIndexed { index, item ->
+                        when (item) {
+                            is DraftAsset.Existing -> {
+                                val removed = item.deleted
+                                if (st.renamingAssetId == item.asset.id) {
+                                    var newName by remember(item.asset.id) {
+                                        mutableStateOf(item.displayName)
+                                    }
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        OutlinedTextField(
+                                            value = newName,
+                                            onValueChange = { newName = it },
+                                            label = { Text("新文件名") },
+                                            singleLine = true,
+                                            isError = onCheckNameConflict(
+                                                newName, item.asset.id
+                                            ),
+                                            supportingText = {
+                                                if (onCheckNameConflict(newName, item.asset.id)) {
+                                                    Text("已有同名附件")
+                                                }
+                                            },
+                                            enabled = !saving,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        TextButton(
+                                            onClick = {
+                                                onEditAssetName(item.asset.id, newName)
+                                                onCancelRenameAsset()
+                                            },
+                                            enabled = !saving && newName.isNotBlank() &&
+                                                !onCheckNameConflict(newName, item.asset.id),
+                                        ) { Text("确定") }
+                                        TextButton(onClick = onCancelRenameAsset) { Text("取消") }
+                                    }
+                                } else {
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(
+                                                item.displayName,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                textDecoration = if (removed) {
+                                                    androidx.compose.ui.text.style
+                                                        .TextDecoration.LineThrough
+                                                } else {
+                                                    androidx.compose.ui.text.style
+                                                        .TextDecoration.None
+                                                },
+                                            )
+                                            Row {
+                                                Text(
+                                                    item.asset.sizeText,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme
+                                                        .onSurfaceVariant,
+                                                )
+                                                if (item.renamedTo != null && !removed) {
+                                                    Text(
+                                                        " · 待改名",
+                                                        style = MaterialTheme.typography
+                                                            .labelSmall,
+                                                        color = MaterialTheme.colorScheme.primary,
+                                                    )
+                                                }
+                                                if (removed) {
+                                                    Text(
+                                                        " · 待删除",
+                                                        style = MaterialTheme.typography
+                                                            .labelSmall,
+                                                        color = MaterialTheme.colorScheme.error,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        if (removed) {
+                                            TextButton(
+                                                onClick = { onUndoAssetDeleted(item.asset.id) },
+                                                enabled = !saving,
+                                            ) {
+                                                Text(
+                                                    "撤销",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                )
+                                            }
+                                        } else {
+                                            TextButton(
+                                                onClick = { onStartRenameAsset(item.asset.id) },
+                                                enabled = !saving,
+                                            ) {
+                                                Text(
+                                                    "改名",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                )
+                                            }
+                                            TextButton(
+                                                onClick = { onMarkAssetDeleted(item.asset.id) },
+                                                enabled = !saving,
+                                            ) {
+                                                Text(
+                                                    "删除",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.error,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            is DraftAsset.New -> {
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            item.name,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            humanSize(item.file.length()) + " · 待上传",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary,
+                                        )
+                                    }
+                                    TextButton(
+                                        onClick = {
+                                            onRemovePendingAsset(
+                                                draft.assets.filterIsInstance<DraftAsset.New>()
+                                                    .indexOf(item)
+                                            )
+                                        },
+                                        enabled = !saving,
+                                    ) {
+                                        Text(
+                                            "移除",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.error,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    val picker = rememberLauncherForActivityResult(
+                        ActivityResultContracts.OpenMultipleDocuments()
+                    ) { uris ->
+                        if (uris.isNullOrEmpty()) return@rememberLauncherForActivityResult
+                        val dir = java.io.File(context.cacheDir, "release-assets")
+                            .apply { mkdirs() }
+                        uris.forEach { uri ->
+                            runCatching { context.displayName(uri) }.getOrNull()?.let { name ->
+                                val target = java.io.File(dir, name)
+                                runCatching {
+                                    context.contentResolver.openInputStream(uri)?.use { input ->
+                                        target.outputStream().use { out -> input.copyTo(out) }
+                                    } ?: return@runCatching
+                                    onAddAssetFile(target, name)
+                                }
+                            }
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = { picker.launch(arrayOf("*/*")) },
+                        enabled = !saving,
+                    ) { Text("添加附件") }
+
+                    if (st.progress != null) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(8.dp))
+                            Text(st.progress, style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                    st.error?.let { err ->
+                        Text(
+                            err,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = onSaveEdit,
+                    enabled = !saving && draft.isDirty,
+                ) {
+                    Text(if (saving) "保存中…" else "保存")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onCancelEdit, enabled = !saving) { Text("取消") }
+            },
+        )
     }
     if (confirmDelete) {
         AlertDialog(

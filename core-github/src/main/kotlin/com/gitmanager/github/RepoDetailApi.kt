@@ -172,6 +172,147 @@ class RepoDetailApi(
     }
 
     /**
+     * 修改已有 release。
+     *
+     * `PATCH /repos/{owner}/{repo}/releases/{id}`
+     *
+     * ## 为什么没有 tagName 参数
+     * GitHub **不接受**在 PATCH 里改 `tag_name`（文档参数表里没有它）。
+     * 要换 tag 只能删掉重建 —— 那会丢掉这个 release 的全部附件和元数据，
+     * 所以不提供这个入口，而不是提供一个"看起来能改但会失败"的选项。
+     *
+     * 所有参数都可空： 表示"这一项不改"，而不是"改成空值"。
+     * 这个区分很重要 —— 把 null 当成"清空"会让用户改标题时顺手把说明清掉。
+     */
+    suspend fun updateRelease(
+        owner: String,
+        repo: String,
+        releaseId: Long,
+        name: String? = null,
+        body: String? = null,
+        draft: Boolean? = null,
+        prerelease: Boolean? = null,
+        makeLatest: Boolean? = null,
+    ): Release {
+        if (name == null && body == null && draft == null &&
+            prerelease == null && makeLatest == null
+        ) {
+            throw AuthError.Other("没有要修改的内容")
+        }
+        val payload = buildString {
+            append("{")
+            var first = true
+            fun field(key: String, raw: String) {
+                if (!first) append(",")
+                first = false
+                append("\"").append(key).append("\":").append(raw)
+            }
+            name?.let { field("name", jsonString(it)) }
+            // 空串是合法值（清空说明），所以这里不能用 isNullOrBlank 判断
+            body?.let { field("body", jsonString(it)) }
+            draft?.let { field("draft", it.toString()) }
+            prerelease?.let { field("prerelease", it.toString()) }
+            // 草稿不能标 latest —— GitHub 会 422；调用方传了就照传，由服务端裁决
+            makeLatest?.let { field("make_latest", if (it) "\"true\"" else "\"false\"") }
+            append("}")
+        }
+        return withContext(Dispatchers.IO) {
+            val resp = execute(
+                Request.Builder()
+                    .url("${config.apiBase}/repos/$owner/$repo/releases/$releaseId")
+                    .header("Accept", "application/vnd.github+json")
+                    .header("Authorization", "Bearer ${token()}")
+                    .header("X-GitHub-Api-Version", "2022-11-28")
+                    .header("User-Agent", DeviceFlowClient.USER_AGENT)
+                    .patch(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .build()
+            )
+            if (resp.code !in 200..299) throw mapError(resp)
+            runCatching {
+                DeviceFlowClient.defaultJson().decodeFromString(Release.serializer(), resp.body)
+            }.getOrElse {
+                throw AuthError.Other("响应解析失败：${Redact.errorSummary(resp.body)}")
+            }
+        }
+    }
+
+    /**
+     * 给已上传的附件改名。
+     *
+     * `PATCH /repos/{owner}/{repo}/releases/assets/{assetId}`
+     *
+     * ## 这是"真改名"，不是"换个显示名再传一遍"
+     * 改的是服务端那条 asset 记录，下载链接里的文件名会一起变，
+     * 已下载次数也保留。相比"删掉重传"，它不消耗上传流量、不丢统计、
+     * 也不会出现"用户手里的旧链接失效"的窗口期。
+     *
+     * ## 重名会 422
+     * 同一个 release 下不能有两个同名附件，GitHub 返回 422。
+     * 这里把 422 翻译成能看懂的话，而不是丢一句 Validation Failed。
+     */
+    suspend fun renameReleaseAsset(
+        owner: String,
+        repo: String,
+        assetId: Long,
+        newName: String,
+        /** 附件的简短说明。GitHub 允许单独设置，与 name 无关。*/
+        label: String? = null,
+    ): ReleaseAsset {
+        val trimmed = newName.trim()
+        if (trimmed.isEmpty()) throw AuthError.Other("附件名不能为空")
+        val payload = buildString {
+            append("{\"name\":").append(jsonString(trimmed))
+            label?.let { append(",\"label\":").append(jsonString(it)) }
+            append("}")
+        }
+        return withContext(Dispatchers.IO) {
+            val resp = execute(
+                Request.Builder()
+                    .url("${config.apiBase}/repos/$owner/$repo/releases/assets/$assetId")
+                    .header("Accept", "application/vnd.github+json")
+                    .header("Authorization", "Bearer ${token()}")
+                    .header("X-GitHub-Api-Version", "2022-11-28")
+                    .header("User-Agent", DeviceFlowClient.USER_AGENT)
+                    .patch(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .build()
+            )
+            if (resp.code == 422) {
+                throw AuthError.Other("改名失败：这个发行版里已经有同名附件了")
+            }
+            if (resp.code !in 200..299) throw mapError(resp)
+            runCatching {
+                DeviceFlowClient.defaultJson().decodeFromString(ReleaseAsset.serializer(), resp.body)
+            }.getOrElse {
+                throw AuthError.Other("响应解析失败：${Redact.errorSummary(resp.body)}")
+            }
+        }
+    }
+
+    /**
+     * 删除 release 里的某个附件。
+     *
+     * `DELETE /repos/{owner}/{repo}/releases/assets/{assetId}`
+     *
+     * 注意路径：附件是按 assetId 全局定位的，不在 releases 路径下面。
+     * 成功后返回 204，没有响应体。
+     */
+    suspend fun deleteReleaseAsset(owner: String, repo: String, assetId: Long) {
+        withContext(Dispatchers.IO) {
+            val resp = execute(
+                Request.Builder()
+                    .url("${config.apiBase}/repos/$owner/$repo/releases/assets/$assetId")
+                    .header("Accept", "application/vnd.github+json")
+                    .header("Authorization", "Bearer ${token()}")
+                    .header("X-GitHub-Api-Version", "2022-11-28")
+                    .header("User-Agent", DeviceFlowClient.USER_AGENT)
+                    .delete()
+                    .build()
+            )
+            if (resp.code !in 200..299) throw mapError(resp)
+        }
+    }
+
+    /**
      * 删除一个 release。
      *
      * ## 只删 release，不删 tag

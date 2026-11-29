@@ -259,6 +259,8 @@ private fun LoggedInApp(
     var openedRepo by remember { mutableStateOf<Repo?>(null) }
     // 长按菜单的目标仓库（远端列表）
     var repoMenu by remember { mutableStateOf<Repo?>(null) }
+    // 正在浏览 issue 的仓库（ = 不在 issue 页面）
+    var issueRepo by remember { mutableStateOf<Repo?>(null) }
     // 操作结果的一次性提示
     var repoToast by remember { mutableStateOf<String?>(null) }
     var showLogoutConfirm by remember { mutableStateOf(false) }
@@ -273,6 +275,18 @@ private fun LoggedInApp(
     // 打不开链接时给出提示，不允许静默失败（规范 §7.6）
     var openFailed by remember { mutableStateOf(false) }
     val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
+
+    // ---- Issue 浏览：独立于仓库详情页 ----
+    // 从远端列表长按进入，所以它不是 openedRepo 的子页面，
+    // 用独立的 issueRepo 状态。两者互斥：进 issue 时 openedRepo 一定是 null。
+    issueRepo?.let { target ->
+        IssueHost(
+            repo = target,
+            tokenStore = tokenStore,
+            onClose = { issueRepo = null },
+        )
+        return@LoggedInApp
+    }
 
     // ---- 第 5 层：详情页返回 ----
     // 详情页在整个 Scaffold 之外单独渲染，所以这里只需处理列表页的返回。
@@ -361,6 +375,25 @@ private fun LoggedInApp(
                             onDeleteRelease = { detailVm.deleteRelease(release.id) },
                             onClearDeleteResult = detailVm::clearDeletingRelease,
                             onDeleted = { detailVm.navigateBack() },
+                            editing = detailUi.editingRelease,
+                            onBeginEdit = { detailVm.beginEditRelease(release) },
+                            onCancelEdit = detailVm::cancelEditRelease,
+                            onSaveEdit = detailVm::saveReleaseEdit,
+                            onEditTitle = detailVm::editTitle,
+                            onEditBody = detailVm::editBody,
+                            onEditDraftFlag = detailVm::editDraftFlag,
+                            onEditPrerelease = detailVm::editPrerelease,
+                            onMarkAssetDeleted = detailVm::markAssetDeleted,
+                            onUndoAssetDeleted = detailVm::undoAssetDeleted,
+                            onEditAssetName = detailVm::editAssetName,
+                            onAddAssetFile = detailVm::addAssetFile,
+                            onRemovePendingAsset = detailVm::removePendingAsset,
+                            onStartRenameAsset = detailVm::startRenameAsset,
+                            onCancelRenameAsset = detailVm::cancelRenameAsset,
+                            onCheckNameConflict = { name, except ->
+                                detailUi.editingRelease?.draft
+                                    ?.nameConflict(name, except) == true
+                            },
                             hasSafetyPassword = hasSafetyPassword,
                             verifySafetyPassword = verifySafetyPassword,
                         )
@@ -550,6 +583,7 @@ private fun LoggedInApp(
                     remoteRepos = (state as? RepoListState.Loaded)?.repos.orEmpty(),
                     hasSafetyPassword = hasSafetyPassword,
                     verifySafetyPassword = verifySafetyPassword,
+                    accountLogin = account,
                 )
 
                 AppTab.Mine -> when (minePage) {
@@ -722,6 +756,17 @@ private fun LoggedInApp(
     repoMenu?.let { target ->
         RemoteRepoActionSheet(
             repo = target,
+            canDeleteRepo = tokenStore.canDeleteRepo(),
+            loadBranches = { vm.branchNames(target) },
+            onSetDefaultBranch = { branch ->
+                repoMenu = null
+                vm.updateRepo(target, defaultBranch = branch) { _, msg -> repoToast = msg }
+            },
+            onOpenIssues = {
+                val t = repoMenu
+                repoMenu = null
+                issueRepo = t
+            },
             onDismiss = { repoMenu = null },
             onDelete = {
                 repoMenu = null

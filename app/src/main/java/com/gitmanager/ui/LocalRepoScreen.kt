@@ -13,6 +13,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -20,7 +22,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -48,6 +49,8 @@ import com.gitmanager.git.CommitSummary
 import com.gitmanager.git.FileState
 import com.gitmanager.git.FileStatus
 import com.gitmanager.git.IgnoreProfile
+import com.gitmanager.github.LicenseTemplate
+import com.gitmanager.github.LicenseText
 import com.gitmanager.git.BlameLine
 import com.gitmanager.git.BranchInfo
 import com.gitmanager.git.ConflictSide
@@ -76,6 +79,8 @@ fun LocalRepoScreen(
     hasSafetyPassword: Boolean = false,
     /** 校验安全密码。返回 true 表示通过。*/
     verifySafetyPassword: (String) -> Boolean = { true },
+    /** 当前登录账号名，用作 LICENSE 版权人的默认值。*/
+    accountLogin: String? = null,
 ) {
     val state by vm.state.collectAsState()
     val cloneState by vm.cloneProgress.collectAsState()
@@ -153,6 +158,10 @@ fun LocalRepoScreen(
             onSetRemote = vm::setRemote,
             onRemoveRemote = vm::removeRemote,
             onWriteGitignore = vm::writeGitignore,
+            onWriteLicense = vm::writeLicense,
+            existingLicenseName = vm.licenseFileName,
+            defaultYear = remember { java.time.LocalDate.now().year.toString() },
+            defaultHolder = LicenseText.defaultHolder(accountLogin),
             // ------------------------------------------------------ 三期
             onMerge = { b, noFf -> vm.merge(b, noFf) },
             onRebase = vm::rebase,
@@ -508,6 +517,10 @@ private fun ReadyContent(
     onSetRemote: (String, String) -> Unit,
     onRemoveRemote: (String) -> Unit,
     onWriteGitignore: (IgnoreProfile) -> Unit,
+    onWriteLicense: (LicenseTemplate, String, String) -> Unit,
+    existingLicenseName: String?,
+    defaultYear: String,
+    defaultHolder: String,
     // ---------------------------------------------------------------- 三期
     onMerge: (String, Boolean) -> Unit,
     onRebase: (String) -> Unit,
@@ -704,7 +717,8 @@ private fun ReadyContent(
             // 用下标会在有/无冲突两种布局间错位
             when (pageTitle) {
                 "改动" -> ChangesTab(state, onStage, onUnstage, onStageAll, onUnstageAll,
-                    onCommit, onWriteGitignore)
+                    onCommit, onWriteGitignore, onWriteLicense,
+                    existingLicenseName, defaultYear, defaultHolder)
                 "历史" -> HistoryTab(
                     state = state,
                     onLoadMore = onLoadMore,
@@ -799,8 +813,13 @@ private fun ChangesTab(
     onUnstageAll: () -> Unit,
     onCommit: (String, String, String) -> Unit,
     onWriteGitignore: (IgnoreProfile) -> Unit,
+    onWriteLicense: (LicenseTemplate, String, String) -> Unit,
+    existingLicenseName: String?,
+    defaultYear: String,
+    defaultHolder: String,
 ) {
     var showIgnore by remember { mutableStateOf(false) }
+    var showLicense by remember { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize()) {
         ChangeList(
@@ -812,6 +831,23 @@ private fun ChangesTab(
             onUnstageAll = onUnstageAll,
             modifier = Modifier.weight(1f),
         )
+
+        // LICENSE 入口常驻：新仓库加许可证是常见操作，
+        // 不该像 .gitignore 那样藏在"改动过多"的告警里
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                existingLicenseName?.let { "许可证：$it" } ?: "未添加许可证",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = { showLicense = true }) {
+                Text(if (existingLicenseName != null) "替换许可证" else "添加许可证")
+            }
+        }
 
         // 改动很多时给个 .gitignore 入口：
         // 上千条未跟踪文件基本只有一个原因 —— 忘了忽略构建产物
@@ -849,6 +885,19 @@ private fun ChangesTab(
             onPick = { p ->
                 showIgnore = false
                 onWriteGitignore(p)
+            },
+        )
+    }
+
+    if (showLicense) {
+        LicensePickerDialog(
+            existingFileName = existingLicenseName,
+            defaultYear = defaultYear,
+            defaultHolder = defaultHolder,
+            onDismiss = { showLicense = false },
+            onConfirm = { t, y, h ->
+                showLicense = false
+                onWriteLicense(t, y, h)
             },
         )
     }
@@ -2614,6 +2663,141 @@ private fun IgnoreProfileDialog(
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
+}
+
+/**
+ * 写入 / 替换 LICENSE 的选择框。
+ *
+ * 两个必须交代清楚的背景，否则用户会误解这个操作：
+ *
+ * 1. 这不是"改 GitHub 上的许可证设置"。GitHub 的 license 字段是从仓库里的
+ *    LICENSE 文件推断出来的只读属性，没有任何 API 能直接改（PATCH /repos
+ *    的参数表里没有 license 字段）。所以这里做的是"写入文件"。
+ *
+ * 2. 写文件不等于生效。要等提交并推送到默认分支，GitHub 才会重新识别。
+ *    这个操作只产生一个工作区改动，用户在提交页确认后才算数。
+ *
+ * 另外把"已有 LICENSE 会被覆盖"直接写在界面上：许可证不是可叠加的东西，
+ * 一个仓库同时挂 MIT 和 GPL 两份全文在法律上自相矛盾。
+ */
+@Composable
+private fun LicensePickerDialog(
+    existingFileName: String?,
+    defaultYear: String,
+    defaultHolder: String,
+    onDismiss: () -> Unit,
+    onConfirm: (LicenseTemplate, String, String) -> Unit,
+) {
+    var picked by remember { mutableStateOf(null as LicenseTemplate?) }
+    var year by remember { mutableStateOf(defaultYear) }
+    var holder by remember { mutableStateOf(defaultHolder) }
+    var expanded by remember { mutableStateOf(false) }
+
+    val needsInfo = picked?.let { LicenseText.needsCopyrightInfo(it) } ?: false
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (existingFileName != null) "替换 LICENSE" else "写入 LICENSE") },
+        text = {
+            Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
+                if (existingFileName != null) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        shape = MaterialTheme.shapes.small,
+                    ) {
+                        Text(
+                            "仓库里已有 $existingFileName，会被整份覆盖。",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(10.dp),
+                        )
+                    }
+                    Spacer(Modifier.height(12.dp))
+                }
+
+                Text(
+                    "选择许可证后写入仓库的 LICENSE 文件。写入只是产生一个改动，" +
+                        "需要在提交页提交并推送到默认分支后，GitHub 才会重新识别。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(12.dp))
+
+                // 13 个模板全展开会让对话框很长，用下拉更省空间
+                Box {
+                    OutlinedButton(
+                        onClick = { expanded = true },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            picked?.displayName ?: "选择许可证",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text("▾")
+                    }
+                    DropdownMenu(
+                        expanded = expanded,
+                        onDismissRequest = { expanded = false },
+                        modifier = Modifier.heightIn(max = 320.dp),
+                    ) {
+                        LicenseTemplate.entries.forEach { t ->
+                            DropdownMenuItem(
+                                text = { Text(t.displayName, style = MaterialTheme.typography.bodyMedium) },
+                                onClick = {
+                                    picked = t
+                                    expanded = false
+                                },
+                            )
+                        }
+                    }
+                }
+
+                // 只有 MIT / Apache / BSD 这几类需要署名与年份，
+                // 不需要的就不显示输入框，避免用户以为填了才有用
+                if (needsInfo) {
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = year,
+                        onValueChange = { year = it.filter { c -> c.isDigit() }.take(4) },
+                        label = { Text("年份") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = holder,
+                        onValueChange = { holder = it },
+                        label = { Text("版权人") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
+                Spacer(Modifier.height(12.dp))
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    shape = MaterialTheme.shapes.small,
+                ) {
+                    Text(
+                        "更换许可证涉及版权与既有贡献者的权利，不是纯技术操作。" +
+                            "已发布的项目改许可证前请先确认你有权这么做。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(10.dp),
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = picked != null,
+                onClick = { picked?.let { onConfirm(it, year, holder) } },
+            ) { Text("写入") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
     )
 }
 

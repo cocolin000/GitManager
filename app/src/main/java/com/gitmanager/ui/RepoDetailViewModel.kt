@@ -67,6 +67,25 @@ data class DeleteReleaseState(
     val deletedId: Long? = null,
 )
 
+/**
+ * 编辑发行版的状态。
+ *
+ * `saving` 和 `error` 分开：保存失败时表单要保留用户输入，
+ * 不能因为一次失败就把他写的说明清掉。
+ */
+data class EditReleaseState(
+    /** 本地草稿。所有编辑都先落在这里，点保存才提交。*/
+    val draft: ReleaseEditDraft,
+    val saving: Boolean = false,
+    val error: String? = null,
+    /** 已成功保存后的实体； 表示还没保存过 */
+    val saved: Release? = null,
+    /** 正在改名的附件 id（纯 UI 状态）； 表示没在改名 */
+    val renamingAssetId: Long? = null,
+    /** 保存进度文案，比如"删除附件 1/2"*/
+    val progress: String? = null,
+)
+
 data class RepoDetailUi(
     val readme: SectionState<String?> = SectionState.Loading,
     val branches: SectionState<List<Branch>> = SectionState.Loading,
@@ -94,6 +113,8 @@ data class RepoDetailUi(
     // ---- 删除发行版 ----
     /** 删除中的状态；null 表示没在删除 */
     val deletingRelease: DeleteReleaseState? = null,
+    /** 编辑发行版的中途状态； 表示没有在编辑 */
+    val editingRelease: EditReleaseState? = null,
 ) {
     /** 最新发行版：GitHub 的 /releases 已按发布时间倒序，第一个就是最新。*/
     val latestRelease: Release?
@@ -105,7 +126,15 @@ data class RepoDetailUi(
             ?.filter { !it.draft }
             .orEmpty()
 
-    fun releaseById(id: Long): Release? = allReleases.firstOrNull { it.id == id }
+    /**
+     * 按 id 找发行版。**不过滤草稿**。
+     *
+     * 这里不能用 [allReleases]：那个列表为了列表页展示把草稿滤掉了，
+     * 而详情页完全可以打开一个草稿（作者自己要编辑它）。用过滤后的列表
+     * 查找会让草稿版详情页一进去就被判定成"不存在"并弹回列表。
+     */
+    fun releaseById(id: Long): Release? =
+        (releases as? SectionState.Ready)?.value?.firstOrNull { it.id == id }
 }
 
 /**
@@ -176,9 +205,20 @@ class RepoDetailViewModel(
         loadReleases()
     }
 
-    private fun loadReleases() {
+    /**
+     * 拉取发行版列表。
+     *
+     * @param keepExisting 为 true 时**不清空**已有列表（不置 Loading）。
+     *   这个参数不是优化，是正确性要求：详情页要靠 `releaseById` 找到当前
+     *   release，一旦列表变 Loading，`releaseById` 就返回 null，
+     *   上层会判定"这个 release 没了"并强制退回列表页 ——
+     *   表现为"改个附件名就莫名跳回列表"。
+     */
+    private fun loadReleases(keepExisting: Boolean = false) {
         viewModelScope.launch {
-            _ui.update { it.copy(releases = SectionState.Loading) }
+            if (!keepExisting) {
+                _ui.update { it.copy(releases = SectionState.Loading) }
+            }
             _ui.value = try {
                 val list = api.releases(owner, repo.name)
                 AppLog.i(TAG, "发行版加载成功 ${repo.fullName}：${list?.size ?: 0} 个")
@@ -338,6 +378,213 @@ class RepoDetailViewModel(
                 }
             }
         }
+    }
+
+    // ==================== 编辑发行版（草稿 → 保存） ====================
+
+    /**
+     * 开始编辑：建一份草稿。
+     *
+     * 从这里到 [saveReleaseEdit] 之前，**所有改动都只存在于内存**，
+     * 服务端一点没动。这样用户中途放弃就等于什么都没发生。
+     */
+    fun beginEditRelease(release: Release) {
+        // 按 id 取列表里的最新版本，而不是直接信任传入的对象。
+        // 传入的 release 是界面上一帧的快照：保存后刚刷新过列表，
+        // 界面还没来得及重组时点"编辑"，拿到的就是旧数据
+        // （表现为"刚改完标题，再打开编辑又是旧标题"）。
+        val fresh = _ui.value.releaseById(release.id) ?: release
+        _ui.update {
+            it.copy(editingRelease = EditReleaseState(draft = ReleaseEditDraft(fresh)))
+        }
+    }
+
+    /** 放弃编辑。不提交任何改动。*/
+    fun cancelEditRelease() {
+        _ui.update { it.copy(editingRelease = null) }
+    }
+
+    /** 改标题（本地）。*/
+    fun editTitle(v: String) = updateDraft { it.withTitle(v) }
+
+    /** 改说明（本地）。*/
+    fun editBody(v: String) = updateDraft { it.withBody(v) }
+
+    /** 改草稿开关（本地）。*/
+    fun editDraftFlag(v: Boolean) = updateDraft { it.withDraft(v) }
+
+    /** 改预发布开关（本地）。*/
+    fun editPrerelease(v: Boolean) = updateDraft { it.withPrerelease(v) }
+
+    /** 标记删除附件（本地）。点保存才真删。*/
+    fun markAssetDeleted(assetId: Long) = updateDraft { it.markDeleted(assetId) }
+
+    /** 撤销删除标记（本地）。*/
+    fun undoAssetDeleted(assetId: Long) = updateDraft { it.undoDelete(assetId) }
+
+    /** 改附件名（本地）。点保存才真改。*/
+    fun editAssetName(assetId: Long, newName: String) = updateDraft {
+        it.rename(assetId, newName)
+    }
+
+    /** 添加待上传文件（本地）。点保存才真传。*/
+    fun addAssetFile(file: java.io.File, name: String) = updateDraft { it.addFile(file, name) }
+
+    /** 移除还没上传的待传项（本地）。*/
+    fun removePendingAsset(index: Int) = updateDraft { it.removePending(index) }
+
+    /** 打开 / 关闭改名输入框。*/
+    fun startRenameAsset(assetId: Long) {
+        val cur = _ui.value.editingRelease ?: return
+        _ui.update { it.copy(editingRelease = cur.copy(renamingAssetId = assetId)) }
+    }
+
+    fun cancelRenameAsset() {
+        val cur = _ui.value.editingRelease ?: return
+        _ui.update { it.copy(editingRelease = cur.copy(renamingAssetId = null)) }
+    }
+
+    private fun updateDraft(f: (ReleaseEditDraft) -> ReleaseEditDraft) {
+        val cur = _ui.value.editingRelease ?: return
+        if (cur.saving) return
+        _ui.update { it.copy(editingRelease = cur.copy(draft = f(cur.draft), error = null)) }
+    }
+
+    /**
+     * 保存：把草稿里的所有改动一次性提交。
+     *
+     * 顺序是**先删、再改名、再上传、最后改属性**，理由：
+     *  - 先删能给改名和上传腾出名字，避免"删掉旧的同名附件再传新的"这种
+     *    常见操作因为重名而 422
+     *  - 属性修改放最后：它是唯一"花了钱看不到效果"的一步（不产生新内容），
+     *    放最后能让前面的进度提示更有意义
+     *
+     * 单步失败**不中断**后续步骤，最后一起汇报失败项 —— 否则用户删了 3 个
+     * 附件、第 1 个因网络抖动失败就全都回滚，比部分成功更难处理。
+     */
+    fun saveReleaseEdit() {
+        val cur = _ui.value.editingRelease ?: return
+        if (cur.saving) return
+        val draft = cur.draft
+        if (!draft.isDirty) {
+            _ui.update { it.copy(editingRelease = cur.copy(error = "没有改动")) }
+            return
+        }
+        _ui.update { it.copy(editingRelease = cur.copy(saving = true, error = null)) }
+
+        viewModelScope.launch {
+            val failures = mutableListOf<String>()
+            val releaseId = draft.original.id
+            var step = 0
+            val totalSteps = draft.toDelete.size + draft.toRename.size + draft.toUpload.size
+
+            fun tick(text: String) {
+                step++
+                _ui.update {
+                    it.copy(
+                        editingRelease = it.editingRelease?.copy(
+                            progress = if (totalSteps > 0) "$text（$step/$totalSteps）" else text
+                        )
+                    )
+                }
+            }
+
+            // 1) 删除
+            draft.toDelete.forEach { item ->
+                tick("删除附件 ${item.asset.name}")
+                runCatching { api.deleteReleaseAsset(owner, repo.name, item.asset.id) }
+                    .onFailure { e ->
+                        if (e is CancellationException) throw e
+                        AppLog.w(TAG, "删除附件失败：${item.asset.name}", e)
+                        failures += "删除 ${item.asset.name}：${friendlyOrMsg(e)}"
+                    }
+            }
+
+            // 2) 改名
+            draft.toRename.forEach { (assetId, newName) ->
+                tick("重命名附件为 $newName")
+                runCatching { api.renameReleaseAsset(owner, repo.name, assetId, newName) }
+                    .onFailure { e ->
+                        if (e is CancellationException) throw e
+                        AppLog.w(TAG, "附件改名失败：$newName", e)
+                        failures += "改名 $newName：${friendlyOrMsg(e)}"
+                    }
+            }
+
+            // 3) 上传
+            draft.toUpload.forEach { item ->
+                tick("上传 ${item.name}")
+                runCatching {
+                    api.uploadAsset(owner, repo.name, releaseId, item.file, assetName = item.name)
+                }.onFailure { e ->
+                    if (e is CancellationException) throw e
+                    AppLog.w(TAG, "上传附件失败：${item.name}", e)
+                    failures += "上传 ${item.name}：${friendlyOrMsg(e)}"
+                }
+            }
+
+            // 4) 属性
+            val titleChanged = draft.title != draft.original.name.orEmpty()
+            val bodyChanged = draft.body != draft.original.body.orEmpty()
+            val flagsChanged = draft.draft != draft.original.draft ||
+                draft.prerelease != draft.original.prerelease
+            // 标题留空在 GitHub 上等价于"用 tag 当标题"，所以空串按 null 处理更符合预期
+            var updated: Release? = null
+            if (titleChanged || bodyChanged || flagsChanged) {
+                tick("保存发行版信息")
+                runCatching {
+                    api.updateRelease(
+                        owner = owner,
+                        repo = repo.name,
+                        releaseId = releaseId,
+                        name = if (titleChanged) draft.title.takeIf { it.isNotBlank() } else null,
+                        body = if (bodyChanged) draft.body else null,
+                        draft = if (draft.draft != draft.original.draft) draft.draft else null,
+                        prerelease = if (draft.prerelease != draft.original.prerelease) draft.prerelease else null,
+                    )
+                }.onSuccess { updated = it }
+                    .onFailure { e ->
+                        if (e is CancellationException) throw e
+                        AppLog.w(TAG, "更新发行版失败", e)
+                        failures += "保存信息：${friendlyOrMsg(e)}"
+                    }
+            }
+
+            // 刷新：keepExisting 保住当前页不跳走
+            loadReleases(keepExisting = true)
+
+            if (failures.isEmpty()) {
+                AppLog.i(TAG, "发行版编辑已保存：$releaseId")
+                _ui.update {
+                    it.copy(
+                        editingRelease = it.editingRelease?.copy(
+                            saving = false,
+                            progress = null,
+                            saved = updated ?: it.editingRelease?.draft?.original,
+                        )
+                    )
+                }
+            } else {
+                // 有失败：把成功的部分也刷新出来，但整体算失败，不自动关对话框
+                _ui.update {
+                    it.copy(
+                        editingRelease = it.editingRelease?.copy(
+                            saving = false,
+                            progress = null,
+                            error = "有 ${failures.size} 项没成功：${failures.joinToString("；")}",
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    private fun friendlyOrMsg(e: Throwable): String =
+        if (e is AuthError) friendly(e) else (e.message ?: "未知错误")
+
+    /** 关闭编辑结果（成功提示或错误都已读）。*/
+    fun clearEditingRelease() {
+        _ui.update { it.copy(editingRelease = null) }
     }
 
     /** 关闭删除结果提示（用户已读完）。*/

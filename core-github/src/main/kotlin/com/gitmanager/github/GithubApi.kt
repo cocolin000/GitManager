@@ -203,9 +203,10 @@ class GithubApiClient(
         fullName: String,
         newName: String? = null,
         private: Boolean? = null,
+        defaultBranch: String? = null,
     ): Repo {
         require(fullName.isNotBlank()) { "仓库全名不能为空" }
-        if (newName == null && private == null) {
+        if (newName == null && private == null && defaultBranch == null) {
             throw AuthError.Other("没有要修改的内容")
         }
         newName?.let { n ->
@@ -219,7 +220,7 @@ class GithubApiClient(
         // 手拼 JSON 始终是个隐患（改校验时容易忘了同步改这里）
         val body = json.encodeToString(
             UpdateRepoRequest.serializer(),
-            UpdateRepoRequest(name = newName, private = private),
+            UpdateRepoRequest(name = newName, private = private, defaultBranch = defaultBranch),
         )
         return patchJson("/repos/$fullName", body)
     }
@@ -568,6 +569,11 @@ data class CreateRepoRequest(
 data class UpdateRepoRequest(
     val name: String? = null,
     val `private`: Boolean? = null,
+    /**
+     * 改默认分支。分支必须已存在，否则 GitHub 返回 422。
+     * 字段名是 snake_case，必须显式映射，否则发出去的是 defaultBranch，被服务端忽略。
+     */
+    @SerialName("default_branch") val defaultBranch: String? = null,
 )
 
 /**

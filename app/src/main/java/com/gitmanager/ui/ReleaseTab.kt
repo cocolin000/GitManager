@@ -336,7 +336,7 @@ fun ReleaseTab(
 }
 
 /** 从 SAF 的 Uri 里取一个可读的文件名；取不到就退化成时间戳 */
-private fun android.content.Context.displayName(uri: android.net.Uri): String {
+internal fun android.content.Context.displayName(uri: android.net.Uri): String {
     val fallback = "file-${System.currentTimeMillis()}"
     return runCatching {
         contentResolver.query(uri, null, null, null, null)?.use { c ->
@@ -347,7 +347,7 @@ private fun android.content.Context.displayName(uri: android.net.Uri): String {
 }
 
 /** 人类可读的文件大小；附件动辄几十 MB，显示字节数没有意义 */
-private fun humanSize(bytes: Long): String = when {
+internal fun humanSize(bytes: Long): String = when {
     bytes >= 1024L * 1024 * 1024 -> "%.1f GB".format(bytes / 1024.0 / 1024 / 1024)
     bytes >= 1024L * 1024 -> "%.1f MB".format(bytes / 1024.0 / 1024)
     bytes >= 1024L -> "%.0f KB".format(bytes / 1024.0)

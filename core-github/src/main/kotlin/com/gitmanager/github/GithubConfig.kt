@@ -16,7 +16,17 @@ data class GithubConfig(
     /** release 资产上传域名；GitHub 与 api 不同域 */
     val uploadsBaseUrl: String = "https://uploads.github.com",
     val clientId: String,
-    val scope: String = "repo read:user",
+    /**
+     * OAuth scope。
+     *
+     * `repo` 覆盖公开/私有仓库的读写，但**不包含删除仓库**：
+     * GitHub 把删仓库单独列为 `delete_repo`（原文 "Grants access to delete
+     * adminable repositories"），它是独立且更高危的授权项，`repo` 不会隐式带上。
+     *
+     * 之前这里只有 `repo read:user`，导致删除仓库必然 403 —— 且报错发生在
+     * 用户点「永久删除」之后，看起来像是 app 的 bug，实际是授权范围不够。
+     */
+    val scope: String = "repo read:user delete_repo",
     /**
      * 是否用 DoH 解析域名。
      *
