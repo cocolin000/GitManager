@@ -538,7 +538,10 @@ class RepoDetailViewModel(
                         repo = repo.name,
                         releaseId = releaseId,
                         name = if (titleChanged) draft.title.takeIf { it.isNotBlank() } else null,
-                        body = if (bodyChanged) draft.body else null,
+                        // 提交前把软换行转成硬换行：用户在输入框按的回车，
+                        // 在 Markdown 里只是软换行，渲染时会变成空格。
+                        // 详见 ReleaseBodyText 的说明。
+                        body = if (bodyChanged) ReleaseBodyText.forSubmit(draft.body) else null,
                         draft = if (draft.draft != draft.original.draft) draft.draft else null,
                         prerelease = if (draft.prerelease != draft.original.prerelease) draft.prerelease else null,
                     )

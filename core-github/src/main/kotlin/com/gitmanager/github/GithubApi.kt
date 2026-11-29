@@ -146,14 +146,46 @@ class GithubApiClient(
         return wrapper.resources.core
     }
 
+    /**
+     * 完整的额度信息：核心 + 搜索 + 重置时间。
+     *
+     * 和 [rateLimit] 的区别是它多给了两样设置页要显示的东西：
+     *  - 搜索额度（`/search/...` 有**独立**的额度池，只有 30/min，
+     *    和核心额度互不影响。只显示核心额度会让人在搜索 403 时
+     *    看到"还有 4800 次"而完全摸不着头脑）
+     *  - 重置时间（`reset` 是 Unix 秒）。只给百分比不给"什么时候恢复"
+     *    等于没说 —— 用户真正想知道的是"我还要等多久"。
+     */
+    suspend fun rateLimitDetail(): RateLimitDetail {
+        val wrapper: RateLimitWrapper = request("/rate_limit")
+        return RateLimitDetail(
+            core = wrapper.resources.core,
+            search = wrapper.resources.search,
+        )
+    }
+
+    /** 设置页展示用的额度快照。*/
+    data class RateLimitDetail(
+        val core: RateLimitInfo,
+        val search: RateLimitInfo,
+    )
+
     @Serializable
     private data class RateLimitWrapper(val resources: ResourcesMap)
 
     @Serializable
-    private data class ResourcesMap(val core: RateLimitInfo = RateLimitInfo())
+    private data class ResourcesMap(
+        val core: RateLimitInfo = RateLimitInfo(),
+        val search: RateLimitInfo = RateLimitInfo(),
+    )
 
     @Serializable
-    data class RateLimitInfo(val remaining: Int = 0, val limit: Int = 0)
+    data class RateLimitInfo(
+        val remaining: Int = 0,
+        val limit: Int = 0,
+        /** 重置时刻，Unix 秒。0 表示服务端没给。*/
+        val reset: Long = 0L,
+    )
 
     /**
      * 创建仓库。

@@ -1,5 +1,6 @@
 package com.gitmanager.ui
 
+import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -25,11 +26,28 @@ fun ConfirmDeleteDialog(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
     confirmText: String = "删除",
+    /**
+     * 追加在说明文字下方的自定义内容。
+     *
+     * 存在意义：账号删除这类操作除了"删什么"之外还有**附带选择**
+     * （要不要顺带吊销服务器上的令牌）。之前这些选择没地方放，
+     * 只能塞进另一处对话框，结果用户在账号管理页根本看不到。
+     *
+     * 默认空，其余三处调用点（日志删除等）不受影响。
+     */
+    extraContent: (@Composable () -> Unit)? = null,
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
-        text = { Text(message) },
+        text = {
+            Column {
+                Text(message)
+                if (extraContent != null) {
+                    extraContent()
+                }
+            }
+        },
         confirmButton = {
             TextButton(onClick = onConfirm) {
                 // 危险动作用 error 色，和普通操作区分开

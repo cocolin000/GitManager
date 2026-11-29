@@ -14,8 +14,8 @@ android {
         targetSdk 34
         // 版本号约定：1.0.x 起逐步递增，versionCode 必须单调递增
         // （Android 不允许安装 versionCode 更小的包，降级只能卸载重装）
-        versionCode 100
-        versionName "1.0.0"
+        versionCode 110
+        versionName "1.1.0"
         // 从 gradle.properties 或命令行 -PGITHUB_CLIENT_ID=xxx 注入
         buildConfigField "String", "GITHUB_CLIENT_ID", "\"${project.findProperty('GITHUB_CLIENT_ID') ?: ""}\""
     }
@@ -83,4 +83,7 @@ dependencies {
     // UpdateViewModel 的每日节流用 viewModelScope + 可注入时钟，
     // 需要 runTest 控制协程调度才能断言"调用了几次"
     testImplementation 'org.jetbrains.kotlinx:kotlinx-coroutines-test:1.7.3'
+    // LogoutRevokerTest 要断言"吊销请求里绝不能带 Authorization 头"，
+    // 这只能靠拦截真实发出的请求来验证（MockWebServer）
+    testImplementation 'com.squareup.okhttp3:mockwebserver:4.12.0'
 }

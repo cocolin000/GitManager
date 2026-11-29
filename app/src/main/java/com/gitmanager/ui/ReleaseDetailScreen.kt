@@ -403,6 +403,16 @@ fun ReleaseDetailScreen(
                         minLines = 4,
                         enabled = !saving,
                         modifier = Modifier.fillMaxWidth(),
+                        // 这里必须说明白：用户在框里按回车看到的是新的一行，
+                        // 但 Markdown 会把单个换行当"软换行"渲染成空格。
+                        // 保存时会自动补成硬换行（见 ReleaseBodyText），
+                        // 所以不必让用户自己加两个空格。
+                        supportingText = {
+                            Text(
+                                "支持 Markdown。回车换行会自动保留；空一行表示分段",
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        },
                     )
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(draft.draft, onEditDraftFlag, enabled = !saving)

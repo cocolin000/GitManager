@@ -145,7 +145,7 @@ private fun LoadingContent(message: String) {
 @Composable
 private fun AwaitingContent(state: LoginState.AwaitingUser, onCancel: () -> Unit) {
     val clipboard = LocalClipboardManager.current
-    val uriHandler = LocalUriHandler.current
+    val context = androidx.compose.ui.platform.LocalContext.current.applicationContext
     // 规范 §7.6：异常必须有用户可见的反馈。
     // 设备上可能没有可用浏览器，静默失败会让用户以为按钮坏了。
     var openFailed by remember { mutableStateOf(false) }
@@ -190,7 +190,7 @@ private fun AwaitingContent(state: LoginState.AwaitingUser, onCancel: () -> Unit
     Button(
         onClick = {
             val url = state.verificationUriComplete ?: state.verificationUri
-            openFailed = runCatching { uriHandler.openUri(url) }.isFailure
+            openFailed = !com.gitmanager.util.WebLauncher.open(context, url)
         },
         modifier = Modifier.fillMaxWidth().height(48.dp),
     ) {

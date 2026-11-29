@@ -48,6 +48,9 @@ fun AccountsScreen(
     onSwitch: (String) -> Unit,
     onRemove: (String) -> Unit,
     onAdd: () -> Unit,
+    /** 吊销时是否一并作废服务器上的令牌 */
+    revokeOnLogout: Boolean = true,
+    onRevokeOnLogoutChange: (Boolean) -> Unit = {},
 ) {
     BackHandler(enabled = true) { onBack() }
 
@@ -150,6 +153,33 @@ fun AccountsScreen(
                 onRemove(target.login)
             },
             onDismiss = { confirmRemove = null },
+            // 这个选择必须出现在这里：用户就是在这一屏点删除的，
+            // 放到别处等于没有
+            extraContent = {
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Checkbox(
+                        checked = revokeOnLogout,
+                        onCheckedChange = onRevokeOnLogoutChange,
+                    )
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "同时吊销服务器上的令牌",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            "吊销后该令牌立即失效、无法恢复。" +
+                                "若它还被其他工具共用，那些工具也会失效。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            },
         )
     }
 }

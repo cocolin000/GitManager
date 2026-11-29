@@ -7,7 +7,13 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -16,7 +22,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.saveable.rememberSaveable
 import kotlinx.coroutines.launch
@@ -78,6 +86,8 @@ private fun AppRoot(
     // 自动刷新开关：读一次作为初值，改的时候同步写盘。
     // 用 mutableStateOf 而不是直接读 Store：Compose 需要它可观察才会重组。
     var autoRefreshRemote by remember { mutableStateOf(settingsStore.autoRefreshRemote) }
+    var autoCheckUpdate by remember { mutableStateOf(settingsStore.autoCheckUpdate) }
+    var dangerGuard by remember { mutableStateOf(settingsStore.dangerGuard) }
 
     // session 每退出/切换账号就 +1。
     // ViewModel 挂在 Activity 的 ViewModelStore 上，仅靠 loggedIn 切 UI 不会销毁它，
@@ -114,6 +124,16 @@ private fun AppRoot(
                 autoRefreshRemote = v
                 settingsStore.autoRefreshRemote = v
             },
+            autoCheckUpdate = autoCheckUpdate,
+            onAutoCheckUpdateChange = { v ->
+                autoCheckUpdate = v
+                settingsStore.autoCheckUpdate = v
+            },
+            dangerGuard = dangerGuard,
+            onDangerGuardChange = { v ->
+                dangerGuard = v
+                settingsStore.dangerGuard = v
+            },
             settingsStore = settingsStore,
             hasSafetyPassword = hasSafetyPassword,
             safetyPasswordVersion = safetyPasswordVersion,
@@ -146,6 +166,10 @@ private fun LoggedInApp(
     onAccentChange: (com.gitmanager.theme.AccentOption) -> Unit,
     autoRefreshRemote: Boolean,
     onAutoRefreshRemoteChange: (Boolean) -> Unit,
+    autoCheckUpdate: Boolean,
+    onAutoCheckUpdateChange: (Boolean) -> Unit,
+    dangerGuard: com.gitmanager.data.DangerGuard,
+    onDangerGuardChange: (com.gitmanager.data.DangerGuard) -> Unit,
     hasSafetyPassword: Boolean,
     safetyPasswordVersion: Int,
     onSafetyPasswordChange: () -> Unit,
@@ -185,15 +209,64 @@ private fun LoggedInApp(
             }
         },
     )
+    // 设置页自己的 ViewModel：承载 API 额度这类"设置页专有"的异步状态。
+    // key 不绑 session：额度跟着当前 token 走，但刷新是用户手动点的，
+    // 换账号后他再点一次即可，不需要替他把状态清掉
+    val settingsVm: SettingsViewModel = viewModel(
+        key = "settings",
+        factory = viewModelFactory {
+            initializer { SettingsViewModel(tokenStore = tokenStore) }
+        },
+    )
+    val rateLimitState by settingsVm.rateLimit.collectAsState()
+
     val updateState by updateVm.state.collectAsState()
     val pendingAutoUpdate by updateVm.pendingAutoUpdate.collectAsState()
 
     // 整个登录后界面共用的协程作用域（Snackbar 之类的一次性动作）
     val scope = rememberCoroutineScope()
 
+    /**
+     * 登出时顺带吊销服务端 token。
+     *
+     * 之前只清本机记录，GitHub 侧的 token 一直有效 —— 共享设备上是真实风险。
+     * 这里记住实例，避免每次退出都重建 OkHttpClient（它会复用连接池）。
+     */
+    // 「吊销当前令牌」的二次确认。这是不可逆操作，
+    // 且会让本机立刻退出登录，必须确认
+    var showRevokeCurrentConfirm by remember { mutableStateOf(false) }
+
+    // 是否在登出时一并吊销服务端 token。默认开：安全优先，
+    // 且"退出登录"的常识含义就是"这个凭据不能再用了"
+    var revokeOnLogout by remember { mutableStateOf(true) }
+
+    val logoutRevoker = remember(tokenStore) {
+        com.gitmanager.data.LogoutRevoker(
+            tokenStore = tokenStore,
+            api = com.gitmanager.github.CredentialRevokeApi(
+                config = com.gitmanager.github.GithubConfig(
+                    clientId = BuildConfig.GITHUB_CLIENT_ID,
+                ),
+            ),
+        )
+    }
+
     // 每日首次进入时自动查一次。LaunchedEffect(Unit) 在本次 Activity
     // 生命周期内只跑一次；跨次的"每天一次"由 ViewModel 里的日期判断保证
     LaunchedEffect(Unit) { updateVm.autoCheckIfDue() }
+
+    /**
+     * 删除类操作是否需要验证。
+     *
+     * 这里把"有没有密码"和"用户选了哪一档"合成一个布尔量再往下传，
+     * 而不是让每个调用点自己判断 —— 调用点有四五处，各写一遍
+     * `if (hasPassword && guard != Never)` 迟早漏掉一处，
+     * 而漏掉的表现是"某个删除操作不要密码了"，很难被发现。
+     */
+    val requirePasswordForDelete = dangerGuard.effective(
+        hasPassword = hasSafetyPassword,
+        isDelete = true,
+    )
 
     // 本地仓库页的 ViewModel。持有一个打开的 GitRepo，所以生命周期必须
     // 与登录会话绑定（key 带 session），避免换账号后残留旧仓库句柄。
@@ -274,7 +347,6 @@ private fun LoggedInApp(
     var pending by remember { mutableStateOf<String?>(null) }
     // 打不开链接时给出提示，不允许静默失败（规范 §7.6）
     var openFailed by remember { mutableStateOf(false) }
-    val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
 
     // ---- Issue 浏览：独立于仓库详情页 ----
     // 从远端列表长按进入，所以它不是 openedRepo 的子页面，
@@ -313,7 +385,7 @@ private fun LoggedInApp(
         ) { _ ->
             // 链接/下载统一出口：打不开不能静默（规范 §7.6）
             val openUrl: (String) -> Unit = { url ->
-                openFailed = runCatching { uriHandler.openUri(url) }.isFailure
+                openFailed = !com.gitmanager.util.WebLauncher.open(context, url)
             }
 
             // 返回：先让子页面消费（文件→目录、详情→列表），
@@ -394,7 +466,7 @@ private fun LoggedInApp(
                                 detailUi.editingRelease?.draft
                                     ?.nameConflict(name, except) == true
                             },
-                            hasSafetyPassword = hasSafetyPassword,
+                            hasSafetyPassword = requirePasswordForDelete,
                             verifySafetyPassword = verifySafetyPassword,
                         )
                     }
@@ -436,30 +508,110 @@ private fun LoggedInApp(
         tab = AppTab.Remote
     }
 
-    if (showLogoutConfirm) {
+    // 「吊销当前令牌」确认。
+    //
+    // 和「退出登录」分开成两个对话框，因为语义不同：
+    // 退出的重点是"离开这台设备"，吊销的重点是"这个令牌作废"。
+    // 前者失败无所谓，后者是不可逆动作，必须讲清后果。
+    if (showRevokeCurrentConfirm) {
         AlertDialog(
-            onDismissRequest = { showLogoutConfirm = false },
-            title = { Text("退出当前账号？") },
+            onDismissRequest = { showRevokeCurrentConfirm = false },
+            title = { Text("吊销当前令牌？") },
             text = {
-                // 多账号下必须讲清楚"只退这一个"，否则用户会担心其他账号被一起清掉
                 Text(
-                    if (accounts.size > 1) {
-                        "将移除 ${account} 的登录凭据，其他已保存的账号不受影响。"
-                    } else {
-                        "将清除本机保存的登录凭据，下次需要重新授权。"
-                    },
+                    "该令牌会在 GitHub 上立即失效，无法恢复。" +
+                        "本机会随即退出登录，下次使用需要重新授权。" +
+                        "如果这个令牌还被其他工具共用，它们也会失效。",
                 )
             },
             confirmButton = {
                 TextButton(onClick = {
-                    showLogoutConfirm = false
+                    showRevokeCurrentConfirm = false
                     val login = tokenStore.currentLogin()
+                    val token = logoutRevoker.takeToken(login ?: "")
+                        ?: tokenStore.token()
+                    // 先本地登出（立刻生效），再后台吊销
                     val stillLoggedIn = if (login != null) {
                         tokenStore.removeAccount(login)
                     } else {
                         vm.logout(); false
                     }
                     if (stillLoggedIn) onSessionRestart() else onLoggedOut()
+                    if (token != null) {
+                        scope.launch {
+                            logoutRevoker.revokeToken(token, login ?: "current")
+                        }
+                    }
+                }) { Text("吊销", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRevokeCurrentConfirm = false }) { Text("取消") }
+            },
+        )
+    }
+
+    if (showLogoutConfirm) {
+        AlertDialog(
+            onDismissRequest = { showLogoutConfirm = false },
+            title = { Text("退出当前账号？") },
+            text = {
+                Column {
+                    // 多账号下必须讲清楚"只退这一个"，否则用户会担心其他账号被一起清掉
+                    Text(
+                        if (accounts.size > 1) {
+                            "将移除 ${account} 的登录凭据，其他已保存的账号不受影响。"
+                        } else {
+                            "将清除本机保存的登录凭据，下次需要重新授权。"
+                        },
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Checkbox(
+                            checked = revokeOnLogout,
+                            onCheckedChange = { revokeOnLogout = it },
+                        )
+                        Column(Modifier.weight(1f)) {
+                            Text("同时吊销服务器上的令牌", style = MaterialTheme.typography.bodyMedium)
+                            // 这句不能省：用户要知道吊销是不可逆的，
+                            // 而且如果这个 token 是从别处拿来共用的，吊销会影响别处
+                            Text(
+                                "吊销后该令牌立即失效、无法恢复。" +
+                                    "若这个令牌还被其他工具共用，它们也会失效。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showLogoutConfirm = false
+                    val login = tokenStore.currentLogin()
+
+                    // 顺序很关键：必须先把 token 取出来再删本地记录，
+                    // 否则删除后就再也拿不到它的 token 去吊销了
+                    val tokenToRevoke = if (revokeOnLogout && login != null) {
+                        logoutRevoker.takeToken(login)
+                    } else {
+                        null
+                    }
+
+                    // 本地登出立刻生效，不等网络 —— 用户点了退出就该马上退出
+                    val stillLoggedIn = if (login != null) {
+                        tokenStore.removeAccount(login)
+                    } else {
+                        vm.logout(); false
+                    }
+                    if (stillLoggedIn) onSessionRestart() else onLoggedOut()
+
+                    // 吊销放到后面，后台跑。失败也不影响已经完成的登出
+                    if (tokenToRevoke != null) {
+                        scope.launch { logoutRevoker.revokeToken(tokenToRevoke, login!!) }
+                    }
                 }) { Text("退出", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
@@ -581,7 +733,7 @@ private fun LoggedInApp(
                     // 只取成功加载后的列表；加载中/失败时给空表，
                     // 用户仍可手打地址，功能不受影响
                     remoteRepos = (state as? RepoListState.Loaded)?.repos.orEmpty(),
-                    hasSafetyPassword = hasSafetyPassword,
+                    hasSafetyPassword = requirePasswordForDelete,
                     verifySafetyPassword = verifySafetyPassword,
                     accountLogin = account,
                 )
@@ -614,14 +766,27 @@ private fun LoggedInApp(
                             }
                         },
                         onRemove = { login ->
+                            // 同退出登录：必须趁记录还在时取出"这一个"账号的 token。
+                            // 用 tokenOf(login) 而不是 token() —— 后者是当前账号的，
+                            // 移除其他账号时会吊销错人，把当前账号踢下线
+                            val tokenToRevoke = if (revokeOnLogout) {
+                                logoutRevoker.takeToken(login)
+                            } else {
+                                null
+                            }
                             val stillLoggedIn = tokenStore.removeAccount(login)
                             if (stillLoggedIn) {
                                 onSessionRestart()
                             } else {
                                 onLoggedOut()
                             }
+                            if (tokenToRevoke != null) {
+                                scope.launch { logoutRevoker.revokeToken(tokenToRevoke, login) }
+                            }
                         },
                         onAdd = { minePage = MinePage.Login },
+                        revokeOnLogout = revokeOnLogout,
+                        onRevokeOnLogoutChange = { revokeOnLogout = it },
                     )
 
                     MinePage.CrashLogs -> LogsScreen(
@@ -651,10 +816,18 @@ private fun LoggedInApp(
                             updateState = updateState,
                             onCheckUpdate = updateVm::manualCheck,
                             onDismissUpdateResult = updateVm::clearResult,
+                            autoCheckUpdate = autoCheckUpdate,
+                            onAutoCheckUpdateChange = onAutoCheckUpdateChange,
+                            dangerGuard = dangerGuard,
+                            onDangerGuardChange = onDangerGuardChange,
+                            rateLimit = rateLimitState,
+                            onRefreshRateLimit = settingsVm::refreshRateLimit,
+                            accountLogin = account,
+
                             // 打不开不能静默（规范 §7.6）：NooB 常见，
                             // 用户点了没反应会以为按钮坏了
                             onOpenUrl = { url ->
-                                if (runCatching { uriHandler.openUri(url) }.isFailure) {
+                                if (!com.gitmanager.util.WebLauncher.open(context, url)) {
                                     scope.launch {
                                         repoSnackbar.showSnackbar("打不开链接，设备上没有可用的浏览器")
                                     }
@@ -727,7 +900,7 @@ private fun LoggedInApp(
             result = r.check,
             onDismiss = updateVm::clearResult,
             onOpenUrl = { url ->
-                if (runCatching { uriHandler.openUri(url) }.isFailure) {
+                if (!com.gitmanager.util.WebLauncher.open(context, url)) {
                     scope.launch {
                         repoSnackbar.showSnackbar("打不开链接，设备上没有可用的浏览器")
                     }
@@ -747,7 +920,7 @@ private fun LoggedInApp(
             duration = SnackbarDuration.Long,
         )
         if (action == SnackbarResult.ActionPerformed) {
-            runCatching { uriHandler.openUri(update.releaseUrl) }
+            com.gitmanager.util.WebLauncher.open(context, update.releaseUrl)
         }
         updateVm.dismissPending()
     }
@@ -771,7 +944,7 @@ private fun LoggedInApp(
             onDelete = {
                 repoMenu = null
                 // 删远端仓库不可恢复，且影响协作者：确认之后再要密码
-                if (hasSafetyPassword) {
+                if (requirePasswordForDelete) {
                     pendingDeleteRepo = target
                 } else {
                     vm.deleteRepo(target) { _, msg -> repoToast = msg }

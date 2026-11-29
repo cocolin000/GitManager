@@ -103,11 +103,41 @@ class SettingsStore private constructor(private val sp: SharedPreferences) {
         get() = sp.getLong(KEY_LAST_UPDATE_CHECK, 0L)
         set(v) = sp.edit().putLong(KEY_LAST_UPDATE_CHECK, v).apply()
 
+    /**
+     * 启动时是否自动检查更新。
+     *
+     * 默认开。做成开关是因为"每天一次静默联网"属于用户有权拒绝的行为：
+     * 按流量计费的网络、或纯粹不想被 App 主动联网的人，需要一个开关。
+     * 关掉不影响手动「检查更新」。
+     */
+    var autoCheckUpdate: Boolean
+        get() = sp.getBoolean(KEY_AUTO_CHECK_UPDATE, true)
+        set(v) = sp.edit().putBoolean(KEY_AUTO_CHECK_UPDATE, v).apply()
+
+    // ==================== 危险操作验证 ====================
+
+    /**
+     * 高危操作的验证强度。
+     *
+     * 安全密码本身只回答"密码是什么"，不回答"哪些操作要验"。
+     * 后者是用户的偏好，而且直接决定防护是否够用：
+     * 有人只想拦住误删仓库，有人希望每个删除都确认。
+     *
+     * 只给三档而不是逐项勾选：设置项超过 5 个用户就不看了，
+     * 逐项勾选还会出现"删仓库要验、删 Release 不验"这种
+     * 没人能解释清楚为什么的组合。
+     */
+    var dangerGuard: DangerGuard
+        get() = DangerGuard.fromKey(sp.getString(KEY_DANGER_GUARD, null))
+        set(v) = sp.edit().putString(KEY_DANGER_GUARD, v.key).apply()
+
     private companion object {
         const val KEY_ACCENT = "accent"
         const val KEY_LAST_UPDATE_CHECK = "last_update_check_at"
         const val KEY_AUTO_REFRESH_REMOTE = "auto_refresh_remote"
         const val KEY_SAFETY_HASH = "safety_password_hash"
         const val KEY_SAFETY_SALT = "safety_password_salt"
+        const val KEY_AUTO_CHECK_UPDATE = "auto_check_update"
+        const val KEY_DANGER_GUARD = "danger_guard"
     }
 }

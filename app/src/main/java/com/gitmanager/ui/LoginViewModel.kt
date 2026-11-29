@@ -96,7 +96,9 @@ class LoginViewModel(
                         _state.value = cur.copy(elapsedSec = elapsed)
                     }
                 }
-                tokenStore.saveToken(token.first, token.second)
+                // method 必须记下来，否则账号页会显示"未知方式" ——
+                // 用户看到这个会以为登录出了问题
+                tokenStore.saveToken(token.first, token.second, method = "device_flow")
                 AppLog.i(TAG, "设备码登录成功")
                 _state.value = LoginState.Success
             } catch (e: AuthError) {

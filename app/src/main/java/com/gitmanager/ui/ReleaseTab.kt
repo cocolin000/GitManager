@@ -254,7 +254,8 @@ fun ReleaseTab(
                         onPublish(
                             tag,
                             title.ifBlank { null },
-                            body.ifBlank { null },
+                            // 同上：把用户输入的软换行变成硬换行再提交
+                            ReleaseBodyText.forSubmit(body),
                             draft,
                             prerelease,
                             attachments.toList(),

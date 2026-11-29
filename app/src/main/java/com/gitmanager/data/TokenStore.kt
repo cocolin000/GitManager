@@ -178,6 +178,17 @@ class TokenStore private constructor(
         ?: userName()
 
     /**
+     * 取指定账号的 token（不影响当前会话）。
+     *
+     * 存在意义：移除账号时要在**删除记录之前**拿到它自己的 token 去吊销。
+     * 不能用 token() —— 那是"当前账号"的 token，移除非当前账号时会吊销错人。
+     *
+     * @return 账号不存在时返回 null
+     */
+    fun tokenOf(login: String): String? =
+        readAccounts().firstOrNull { it.login == login }?.token
+
+    /**
      * 切换到指定账号。
      *
      * 切换的本质是把该账号的字段覆盖到"当前"槽位上，

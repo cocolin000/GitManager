@@ -72,6 +72,13 @@ class UpdateViewModel(
      * 同一次启动只会执行一次（Compose 侧用 LaunchedEffect(Unit) 触发）。
      */
     fun autoCheckIfDue() {
+        // 开关关掉时连"今天查过没有"都不必看，直接返回。
+        // 位置必须在日期判断之前：反过来的话，用户关掉开关的那天
+        // 恰好还没查过，就会被查一次，看起来像开关没生效。
+        if (!settings.autoCheckUpdate) {
+            AppLog.i(TAG, "自动检查更新已关闭，跳过")
+            return
+        }
         if (settings.lastUpdateCheckDay == today()) {
             AppLog.i(TAG, "今日已检查过更新，跳过")
             return
