@@ -121,6 +121,7 @@ class RepoViewModel(
                 // 否则顶栏会一直显示上一个账号的名字。
                 AppLog.w("RepoViewModel", "获取账号信息失败", e)
                 _account.value = null
+
             }
         }
     }

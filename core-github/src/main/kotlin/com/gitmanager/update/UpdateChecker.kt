@@ -73,12 +73,35 @@ class UpdateChecker(
             builder.header("Authorization", "Bearer $it")
         }
 
-        val body: String
-        val code: Int
+        // 上面带了 token 就可能收到 401：token 失效、被撤销、或被吊销过。
+        // 但这里查的是**公开仓库的 releases**，不需要任何凭据 ——
+        // 失效 token 把一次本来能成功的检查变成了"检查失败（HTTP 401）"，
+        // 用户看到"检查更新失败"完全摸不着头脑，因为版本检查和他登录状态无关。
+        // 所以 401 时去掉 Authorization 重试一次。
+
+        var body: String
+        var code: Int
         try {
             httpClient.newCall(builder.build()).execute().use { r ->
                 code = r.code
                 body = r.body?.string().orEmpty()
+            }
+
+            // 带了 token 却 401：这个 token 已经不认了，但对"查公开仓库的
+            // 版本列表"来说凭据本来就可有可无。去掉它重试，把一次本可成功的
+            // 检查救回来，也避免用户把"检查更新失败"误解成别的问题。
+            if (code == 401 && builder.build().header("Authorization") != null) {
+                val retry = Request.Builder()
+                    .url(url)
+                    .header("Accept", "application/vnd.github+json")
+                    .header("X-GitHub-Api-Version", "2022-11-28")
+                    .header("User-Agent", DeviceFlowClient.USER_AGENT)
+                    .get()
+                    .build()
+                httpClient.newCall(retry).execute().use { r ->
+                    code = r.code
+                    body = r.body?.string().orEmpty()
+                }
             }
         } catch (e: UnknownHostException) {
             return@withContext UpdateCheck.Failed("无法解析 api.github.com，请检查网络")

@@ -337,6 +337,15 @@ private fun LoggedInApp(
     // 操作结果的一次性提示
     var repoToast by remember { mutableStateOf<String?>(null) }
     var showLogoutConfirm by remember { mutableStateOf(false) }
+    /**
+     * 这次弹确认框是因为**登录已失效**，而不是用户主动要退出。
+     *
+     * 两者要走的动作完全一样（清凭据 → 回登录页），但话术必须不同：
+     * 失效时还说"退出当前账号？"会让用户以为是自己点错了什么、
+     * 或者担心正在编辑的内容要丢。说清"令牌失效了，需要重新授权"
+     * 才能让他明白这不是他的操作造成的。
+     */
+    var reloginReason by remember { mutableStateOf<String?>(null) }
     // 「我的」页的子页面。用局部状态而不是全局导航库：只在 Mine tab 内部跳转
     var minePage by remember { mutableStateOf(MinePage.Root) }
 
@@ -552,16 +561,21 @@ private fun LoggedInApp(
 
     if (showLogoutConfirm) {
         AlertDialog(
-            onDismissRequest = { showLogoutConfirm = false },
-            title = { Text("退出当前账号？") },
+            onDismissRequest = { showLogoutConfirm = false; reloginReason = null },
+            title = { Text(if (reloginReason != null) "需要重新登录" else "退出当前账号？") },
             text = {
                 Column {
                     // 多账号下必须讲清楚"只退这一个"，否则用户会担心其他账号被一起清掉
                     Text(
-                        if (accounts.size > 1) {
-                            "将移除 ${account} 的登录凭据，其他已保存的账号不受影响。"
-                        } else {
-                            "将清除本机保存的登录凭据，下次需要重新授权。"
+                        when {
+                            // 登录失效：讲清原因，并说明要重新授权。
+                            // 不能复用"退出"的说法，否则用户会以为是自己的操作
+                            reloginReason != null ->
+                                "${reloginReason}。需要重新授权后继续使用" +
+                                    if (accounts.size > 1) "，其他已保存的账号不受影响。" else "。"
+                            accounts.size > 1 ->
+                                "将移除 ${account} 的登录凭据，其他已保存的账号不受影响。"
+                            else -> "将清除本机保存的登录凭据，下次需要重新授权。"
                         },
                     )
                     Spacer(Modifier.height(12.dp))
@@ -590,6 +604,7 @@ private fun LoggedInApp(
             confirmButton = {
                 TextButton(onClick = {
                     showLogoutConfirm = false
+                    reloginReason = null
                     val login = tokenStore.currentLogin()
 
                     // 顺序很关键：必须先把 token 取出来再删本地记录，
@@ -612,10 +627,10 @@ private fun LoggedInApp(
                     if (tokenToRevoke != null) {
                         scope.launch { logoutRevoker.revokeToken(tokenToRevoke, login!!) }
                     }
-                }) { Text("退出", color = MaterialTheme.colorScheme.error) }
+                }) { Text(if (reloginReason != null) "重新登录" else "退出", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
-                TextButton(onClick = { showLogoutConfirm = false }) { Text("取消") }
+                TextButton(onClick = { showLogoutConfirm = false; reloginReason = null }) { Text("取消") }
             },
         )
     }
@@ -723,7 +738,10 @@ private fun LoggedInApp(
                     onReload = vm::load,
                     onLoadMore = vm::loadMore,
                     onRepoClick = { openedRepo = it },
-                    onRelogin = { showLogoutConfirm = true },
+                    onRelogin = {
+                        reloginReason = "当前令牌已失效"
+                        showLogoutConfirm = true
+                    },
                     onRepoLongClick = { repoMenu = it },
                 )
 

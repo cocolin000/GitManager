@@ -14,8 +14,8 @@ android {
         targetSdk 34
         // 版本号约定：1.0.x 起逐步递增，versionCode 必须单调递增
         // （Android 不允许安装 versionCode 更小的包，降级只能卸载重装）
-        versionCode 110
-        versionName "1.1.0"
+        versionCode 111
+        versionName "1.1.1"
         // 从 gradle.properties 或命令行 -PGITHUB_CLIENT_ID=xxx 注入
         buildConfigField "String", "GITHUB_CLIENT_ID", "\"${project.findProperty('GITHUB_CLIENT_ID') ?: ""}\""
     }
