@@ -81,6 +81,19 @@ class DeviceFlowClient(
         awaitTokenInternal<String>(response, onPending) { it.token }
     }
 
+    /**
+     * 等令牌，并把刷新信息一起带回来。
+     *
+     * 登录链路应该用这个而不是 [awaitToken]：只拿 token 字符串会丢掉
+     * `refresh_token`，令牌 8 小时到期后就无法续期，用户被强制重登。
+     */
+    suspend fun awaitTokenFull(
+        response: DeviceCodeResponse,
+        onPending: (elapsedSec: Int) -> Unit = {},
+    ): PollOutcome.Success = withContext(Dispatchers.IO) {
+        awaitTokenInternal<PollOutcome.Success>(response, onPending) { it }
+    }
+
     private suspend fun <R> awaitTokenInternal(
         response: DeviceCodeResponse,
         onPending: (elapsedSec: Int) -> Unit,
@@ -173,7 +186,17 @@ class DeviceFlowClient(
             return PollOutcome.Transient("响应无法解析：${Redact.errorSummary(text)}")
         }
 
-        resp.accessToken?.let { return PollOutcome.Success(it, resp.scope) }
+        resp.accessToken?.let {
+            // 把刷新信息一并带出去：开启 expiring tokens 的 App 会在这里
+            // 拿到 ghr_，后续 401 才能自动续期。没开启时这两个字段是 null，
+            // 下游据此判断"这个令牌不需要刷新"。
+            return PollOutcome.Success(
+                token = it,
+                scope = resp.scope,
+                refreshToken = resp.refreshToken,
+                expiresInSec = resp.expiresInSec,
+            )
+        }
 
         return when (resp.error) {
             "authorization_pending" -> PollOutcome.Pending

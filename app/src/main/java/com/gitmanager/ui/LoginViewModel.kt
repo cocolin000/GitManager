@@ -90,16 +90,40 @@ class LoginViewModel(
             )
 
             try {
-                val token = client.awaitTokenWithScope(code) { elapsed ->
+                // 必须用 awaitTokenFull 而不是 awaitTokenWithScope：
+                // 后者只返回 (token, scope)，会把 refresh_token 丢掉。
+                // 丢掉的表现是"令牌 8 小时后失效、用户被强制重登"，
+                // 而登录页看不出任何异常 —— 极难排查。
+                val grant = client.awaitTokenFull(code) { elapsed ->
                     val cur = _state.value
                     if (cur is LoginState.AwaitingUser) {
                         _state.value = cur.copy(elapsedSec = elapsed)
                     }
                 }
+
+                val expiresAt = grant.expiresInSec
+                    ?.takeIf { it > 0 }
+                    ?.let { System.currentTimeMillis() + it * 1000L }
+                    ?: 0L
+
                 // method 必须记下来，否则账号页会显示"未知方式" ——
                 // 用户看到这个会以为登录出了问题
-                tokenStore.saveToken(token.first, token.second, method = "device_flow")
-                AppLog.i(TAG, "设备码登录成功")
+                tokenStore.saveToken(
+                    token = grant.token,
+                    scope = grant.scope,
+                    method = "device_flow",
+                    refreshToken = grant.refreshToken,
+                    expiresAt = expiresAt,
+                )
+
+                if (grant.refreshToken == null) {
+                    // 没拿到刷新令牌通常意味着 OAuth App 没开 expiring tokens。
+                    // 这不算错误（令牌长期有效），但记录下来，将来排查
+                    // "为什么不会自动续期"时能直接对上。
+                    AppLog.i(TAG, "本次授权未返回 refresh_token，令牌将长期有效")
+                } else {
+                    AppLog.i(TAG, "设备码登录成功，已保存刷新令牌")
+                }
                 _state.value = LoginState.Success
             } catch (e: AuthError) {
                 _state.value = e.toFailedState()

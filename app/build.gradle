@@ -12,10 +12,16 @@ android {
         applicationId 'com.gitmanager'
         minSdk 26
         targetSdk 34
-        // 版本号约定：1.0.x 起逐步递增，versionCode 必须单调递增
-        // （Android 不允许安装 versionCode 更小的包，降级只能卸载重装）
-        versionCode 111
-        versionName "1.1.1"
+        // 版本号约定：**每次升版本只改最后一位，加 1**；最后一位到 9 之后
+        // 进一位（例如 1.1.9 → 1.2.0，1.1.2 → 1.1.3）。
+        //
+        // versionCode 必须单调递增（Android 不允许安装 versionCode 更小的包，
+        // 降级只能卸载重装）。映射方式固定为 主*100 + 次*10 + 修订：
+        //   1.1.2 → 112    1.1.9 → 119    1.2.0 → 120
+        // 这样 versionCode 与 versionName 永远同步，不会出现
+        // "版本名看着一样但包升不上去"的困惑。
+        versionCode 112
+        versionName "1.1.2"
         // 从 gradle.properties 或命令行 -PGITHUB_CLIENT_ID=xxx 注入
         buildConfigField "String", "GITHUB_CLIENT_ID", "\"${project.findProperty('GITHUB_CLIENT_ID') ?: ""}\""
     }

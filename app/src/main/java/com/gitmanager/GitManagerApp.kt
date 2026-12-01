@@ -6,6 +6,8 @@ import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.decode.SvgDecoder
 import com.gitmanager.data.AppLog
+import com.gitmanager.data.AuthHttp
+import com.gitmanager.data.TokenStore
 import com.gitmanager.data.CrashHandler
 import com.gitmanager.data.LogFileStore
 import com.gitmanager.data.LogSink
@@ -25,6 +27,16 @@ class GitManagerApp : Application(), ImageLoaderFactory {
 
     /** 日志文件读写入口。日志页靠它展示历史崩溃与运行日志。*/
     lateinit var logFiles: LogFileStore
+        private set
+
+    /**
+     * 全局唯一的 TokenStore。
+     *
+     * 供令牌自动续期使用。它与 MainActivity 里那个实例读写同一份
+     * EncryptedSharedPreferences，数据天然一致；这里只是避免重复
+     * 构建 MasterKey（每次构建都要过一遍 Keystore，有耗时）。
+     */
+    lateinit var tokenStore: TokenStore
         private set
 
     override fun onCreate() {
@@ -49,6 +61,22 @@ class GitManagerApp : Application(), ImageLoaderFactory {
             fileStore = logFiles,
             deviceInfo = ::describeDevice,
         ).install()
+
+        // 令牌自动续期必须在这里装配：OAuth App 开启了 expiring access
+        // tokens，access_token 只有 8 小时寿命。不装这个的话用户每 8 小时
+        // 被踢回登录页一次。
+        //
+        // 放在 CrashHandler 之后：万一装配过程出错，也能被崩溃处理器
+        // 记录到日志文件里，而不是变成一个没人看得见的静默失败。
+        runCatching {
+            tokenStore = TokenStore(this)
+            AuthHttp.install(
+                tokenStore = tokenStore,
+                clientId = BuildConfig.GITHUB_CLIENT_ID,
+            )
+        }.onFailure {
+            AppLog.w(TAG, "令牌自动续期装配失败，将退化为不会自动续期", it)
+        }
     }
 
     private fun describeDevice(): String = buildString {

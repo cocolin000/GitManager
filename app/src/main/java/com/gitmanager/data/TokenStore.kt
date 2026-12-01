@@ -102,16 +102,29 @@ class TokenStore private constructor(
      * login 未知时（设备码流程刚拿到 token、还没查 /user）先存在"待定"槽位，
      * 等 saveUser 拿到真实 login 后再落位 —— 见 promotePending()。
      */
-    fun saveToken(token: String, scope: String?, method: String? = null) {
+    fun saveToken(
+        token: String,
+        scope: String?,
+        method: String? = null,
+        /**
+         * 刷新令牌，只有 OAuth App 开启 expiring access tokens 时才有。
+         * 默认 null 让既有调用点无需改动（PAT 等场景本就没有）。
+         */
+        refreshToken: String? = null,
+        /** access_token 到期时刻（epoch 毫秒）；0 表示未知/不过期。*/
+        expiresAt: Long = 0L,
+    ) {
         write {
             it.putString(KEY_TOKEN, token)
                 .putString(KEY_SCOPE, scope)
                 .putString(KEY_METHOD, method)
+                .putString(KEY_REFRESH, refreshToken)
+                .putLong(KEY_EXPIRES_AT, expiresAt)
         }
         // 已知 login 时立即写入账号列表；否则记为待定
         val login = userName()
         if (login != null) {
-            upsertAccount(login, token, userAvatar(), scope, method)
+            upsertAccount(login, token, userAvatar(), scope, method, refreshToken, expiresAt)
         } else {
             write { it.putBoolean(KEY_PENDING, true) }
         }
@@ -125,6 +138,13 @@ class TokenStore private constructor(
         val token = token()
         val scope = scope()
         val method = method()
+        // 必须一并读出刷新令牌：saveToken 先于 saveUser 调用，
+        // 此时 login 还未知，刷新令牌只写进了"当前槽位"、没进账号列表。
+        // 这里补写列表时若不带它，就会被默认值 null 覆盖掉 ——
+        // 表现为"登录成功，但 8 小时后无法自动续期"，
+        // 而登录页和账号页都看不出任何异常。
+        val refresh = refreshToken()
+        val expiresAt = tokenExpiresAt()
 
         write {
             it.putString(KEY_USER, login)
@@ -136,7 +156,7 @@ class TokenStore private constructor(
         // 登录成功时 token 已在内存里（saveToken 先于 saveUser 调用），
         // 这里补一次账号列表写入，把"待定"槽位落成正式账号
         if (!token.isNullOrBlank()) {
-            upsertAccount(login, token, avatarUrl, scope, method)
+            upsertAccount(login, token, avatarUrl, scope, method, refresh, expiresAt)
         }
     }
 
@@ -257,6 +277,11 @@ class TokenStore private constructor(
                 .remove(KEY_SCOPE)
                 .remove(KEY_METHOD)
                 .remove(KEY_CURRENT)
+                // 刷新令牌必须一起清。漏掉的话新账号的"当前槽位"里
+                // 会残留上一个账号的 ghr —— 一旦新令牌 401，就会拿
+                // 别人的刷新令牌去换，换失败即"莫名其妙要求重新登录"
+                .remove(KEY_REFRESH)
+                .remove(KEY_EXPIRES_AT)
                 .putBoolean(KEY_PENDING, true)
         }
         AppLog.i(TAG, "进入新增账号模式")
@@ -295,6 +320,8 @@ class TokenStore private constructor(
                 .putString(KEY_USER, a.login)
                 .putString(KEY_AVATAR, a.avatarUrl)
                 .putString(KEY_CURRENT, a.login)
+                .putString(KEY_REFRESH, a.refreshToken)
+                .putLong(KEY_EXPIRES_AT, a.tokenExpiresAt)
                 .remove(KEY_PENDING)
         }
     }
@@ -306,6 +333,8 @@ class TokenStore private constructor(
         avatarUrl: String?,
         scope: String?,
         method: String?,
+        refreshToken: String? = null,
+        expiresAt: Long = 0L,
     ) {
         val list = readAccounts().toMutableList()
         val idx = list.indexOfFirst { it.login == login }
@@ -316,6 +345,10 @@ class TokenStore private constructor(
                 avatarUrl = avatarUrl ?: list[idx].avatarUrl,
                 scope = scope,
                 method = method ?: list[idx].method,
+                // 刷新令牌只能用新值覆盖：旧值已作废。
+                // 传 null 表示"这次没拿到"，此时保留原来那个（可能是 PAT 场景确实没有）
+                refreshToken = refreshToken,
+                tokenExpiresAt = expiresAt,
             )
         } else {
             StoredAccount(
@@ -325,6 +358,8 @@ class TokenStore private constructor(
                 scope = scope,
                 method = method,
                 addedAt = System.currentTimeMillis(),
+                refreshToken = refreshToken,
+                tokenExpiresAt = expiresAt,
             )
         }
 
@@ -362,6 +397,61 @@ class TokenStore private constructor(
     fun clear() {
         write { it.clear() }
         AppLog.i(TAG, "已清空全部账号数据")
+    }
+
+    // ---- 刷新令牌（expiring access tokens） ----
+
+    /** 当前账号的 refresh_token；没有刷新能力时返回 null。*/
+    fun refreshToken(): String? = read<String?> { it.getString(KEY_REFRESH, null) }
+
+    /** 当前 access_token 的到期时刻（epoch 毫秒）；0 表示未知/不过期。*/
+    fun tokenExpiresAt(): Long = read<Long> { it.getLong(KEY_EXPIRES_AT, 0L) } ?: 0L
+
+    /**
+     * 保存刷新得到的新令牌对。
+     *
+     * # 为什么要校验 login
+     *
+     * 刷新是异步的，可能耗时几秒。这段时间里用户完全可能切到另一个账号。
+     * 如果直接往"当前槽位"写，就会把 A 账号的新令牌写到 B 账号头上 ——
+     * 下一次请求用 B 的身份带着 A 的令牌，行为完全错乱，而且很难查。
+     *
+     * 所以调用方必须传入**发起刷新时的 login**，这里比对不一致就放弃写入。
+     *
+     * @return 是否写入成功（账号已切换时返回 false，且不做任何修改）
+     */
+    fun saveRefreshedTokens(
+        expectedLogin: String,
+        accessToken: String,
+        refreshToken: String?,
+        expiresAt: Long,
+    ): Boolean {
+        if (currentLogin() != expectedLogin) {
+            AppLog.w(TAG, "刷新期间账号已切换，放弃写入（$expectedLogin）")
+            return false
+        }
+
+        // 必须一次写完：分开写两个字段的话，中间崩溃会留下
+        // "新 access_token + 旧 refresh_token" 的组合 ——
+        // 旧 ghr 已作废，等于永久失去刷新能力
+        write {
+            it.putString(KEY_TOKEN, accessToken)
+                .putString(KEY_REFRESH, refreshToken)
+                .putLong(KEY_EXPIRES_AT, expiresAt)
+        }
+
+        // 账号列表里那一份也要同步，否则切换账号再切回来会读到旧令牌
+        val list = readAccounts().toMutableList()
+        val idx = list.indexOfFirst { it.login == expectedLogin }
+        if (idx >= 0) {
+            list[idx] = list[idx].copy(
+                token = accessToken,
+                refreshToken = refreshToken,
+                tokenExpiresAt = expiresAt,
+            )
+            writeAccounts(list)
+        }
+        return true
     }
 
     fun isLoggedIn(): Boolean = !token().isNullOrBlank()
@@ -428,6 +518,11 @@ class TokenStore private constructor(
         private const val KEY_ACCOUNTS = "accounts"
         private const val KEY_CURRENT = "current_login"
         private const val KEY_PENDING = "token_pending_login"
+
+        // 刷新令牌相关。与 access_token 分开存，因为它们的生命周期和
+        // 使用时机完全不同，混在一个字段里无法表达"令牌过期但可续期"
+        private const val KEY_REFRESH = "refresh_token"
+        private const val KEY_EXPIRES_AT = "token_expires_at"
 
         private val JSON = kotlinx.serialization.json.Json {
             ignoreUnknownKeys = true

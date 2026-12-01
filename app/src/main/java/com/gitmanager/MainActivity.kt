@@ -837,7 +837,7 @@ private fun LoggedInApp(
                             autoCheckUpdate = autoCheckUpdate,
                             onAutoCheckUpdateChange = onAutoCheckUpdateChange,
                             dangerGuard = dangerGuard,
-                            onDangerGuardChange = onDangerGuardChange,
+                            onDangerGuard = { minePage = MinePage.DangerGuard },
                             rateLimit = rateLimitState,
                             onRefreshRateLimit = settingsVm::refreshRateLimit,
                             accountLogin = account,
@@ -866,6 +866,14 @@ private fun LoggedInApp(
                             clearSafetyPassword()
                             onSafetyPasswordChange()
                         },
+                    )
+
+                    MinePage.DangerGuard -> DangerGuardScreen(
+                        current = dangerGuard,
+                        hasPassword = hasSafetyPassword,
+                        verify = verifySafetyPassword,
+                        onSelect = onDangerGuardChange,
+                        onBack = { minePage = MinePage.Settings },
                     )
 
                     MinePage.Appearance -> AppearanceScreen(
@@ -982,7 +990,9 @@ private fun LoggedInApp(
 }
 
 /** 「我的」页的子页面层级。*/
-private enum class MinePage { Root, Accounts, CrashLogs, RuntimeLogs, Login, Settings, Appearance, SafetyPassword }
+private enum class MinePage {
+    Root, Accounts, CrashLogs, RuntimeLogs, Login, Settings, Appearance, SafetyPassword, DangerGuard
+}
 
 /**
  * enum 不能直接交给 rememberSaveable：Bundle 不认任意类型，

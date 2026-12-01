@@ -60,6 +60,18 @@ enum class DangerGuard(val key: String, val label: String, val description: Stri
     companion object {
         val DEFAULT = DeleteOnly
 
+        /**
+         * 进入「危险操作验证」页面前是否需要先验密码。
+         *
+         * 单独抽成函数而不是写死在 UI 里，因为它是个**安全判断**：
+         * 写错的表现是"页面直接打开了"，而界面看起来完全正常，
+         * 没有测试盯着就永远发现不了。
+         *
+         * 未设置密码时返回 false —— 没有可校验的东西，
+         * 硬拦只会把用户锁在门外。
+         */
+        fun requiresPasswordToEnter(hasPassword: Boolean): Boolean = hasPassword
+
         /** 未知值回落到默认，不抛异常（旧版本存的值可能已不存在）。*/
         fun fromKey(key: String?): DangerGuard =
             entries.firstOrNull { it.key == key } ?: DEFAULT

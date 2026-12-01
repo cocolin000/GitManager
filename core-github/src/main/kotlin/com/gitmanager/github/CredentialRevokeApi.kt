@@ -52,7 +52,7 @@ import javax.net.ssl.SSLException
  */
 class CredentialRevokeApi(
     private val config: GithubConfig,
-    private val httpClient: OkHttpClient = DeviceFlowClient.defaultClient(),
+    private val httpClient: OkHttpClient = SharedHttpClient.get(),
 ) {
 
     /**

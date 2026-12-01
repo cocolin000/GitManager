@@ -29,11 +29,33 @@ data class AccessTokenResponse(
     @SerialName("error_description") val errorDescription: String? = null,
     @SerialName("error_uri") val errorUri: String? = null,
     val interval: Int? = null,
+    /**
+     * 刷新令牌（`ghr_` 前缀）。
+     *
+     * 只有 OAuth App 开启了 expiring access tokens 时才会返回；未开启时
+     * 这个字段为 null，意味着 access_token 长期有效、不需要刷新。
+     *
+     * **一次一换**：每次用它换到新令牌后，这个 refresh_token 立刻作废，
+     * 必须保存响应里新的那个。用旧的再刷会得到 `bad_refresh_token`，
+     * 而那时两个令牌都无法恢复 —— 只能让用户重新授权。
+     */
+    @SerialName("refresh_token") val refreshToken: String? = null,
+    /** access_token 的有效期（秒）。开启 expiring 时为 28800（8 小时）。*/
+    @SerialName("expires_in") val expiresInSec: Int? = null,
+    /** refresh_token 的有效期（秒），官方固定 15897600（180 天）。*/
+    @SerialName("refresh_token_expires_in") val refreshTokenExpiresInSec: Int? = null,
 )
 
 /** 轮询期间的一次结果。这是 Device Flow 最容易写错的地方：authorization_pending 不是错误。 */
 sealed interface PollOutcome {
-    data class Success(val token: String, val scope: String?) : PollOutcome
+    data class Success(
+        val token: String,
+        val scope: String?,
+        /** 刷新令牌；未开启 expiring tokens 时为 null。*/
+        val refreshToken: String? = null,
+        /** access_token 有效期（秒）；0 或 null 表示不过期。*/
+        val expiresInSec: Int? = null,
+    ) : PollOutcome
 
     /** 用户还没授权，继续轮询。*/
     data object Pending : PollOutcome

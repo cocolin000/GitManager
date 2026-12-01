@@ -15,7 +15,21 @@ data class GithubConfig(
     val apiBaseUrl: String = "https://api.github.com",
     /** release 资产上传域名；GitHub 与 api 不同域 */
     val uploadsBaseUrl: String = "https://uploads.github.com",
-    val clientId: String,
+    /**
+     * OAuth App 的 client_id。
+     *
+     * 默认取 [DefaultClientId]，而不是要求每个调用方自己传。
+     *
+     * 原因：App 里有 7 处构造 `GithubConfig(clientId = "")` —— 它们只发
+     * 已登录后的 API 请求，不需要 client_id，所以历史上都传空串。
+     * 但**令牌刷新需要 client_id**：如果刷新沿用这些空串配置，
+     * 请求会被 GitHub 判为 `incorrect_client_credentials`，表现为
+     * "刷新永远失败、用户 8 小时后必被登出"，而日志里只有一句
+     * client_id 无效，很难联想到是某个 ViewModel 少传了个参数。
+     *
+     * 所以把默认值放在类型上：任何没显式指定的地方都能正确刷新。
+     */
+    val clientId: String = DefaultClientId.value,
     /**
      * OAuth scope。
      *
@@ -67,5 +81,24 @@ enum class GithubMirror(val label: String, val webBaseUrl: String, val apiBaseUr
     companion object {
         fun fromName(name: String?): GithubMirror =
             entries.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: Direct
+    }
+}
+
+
+/**
+ * client_id 的进程级默认值。
+ *
+ * 由 App 启动时从 BuildConfig 注入（[install]），core 模块因此不必
+ * 依赖 Android 的 BuildConfig —— 它还要能在纯 JVM 测试里跑。
+ */
+object DefaultClientId {
+    @Volatile
+    private var current: String = ""
+
+    val value: String get() = current
+
+    /** App 启动时调用一次。传空串不会覆盖已有值，避免误置空。*/
+    fun install(id: String) {
+        if (id.isNotBlank()) current = id.trim()
     }
 }

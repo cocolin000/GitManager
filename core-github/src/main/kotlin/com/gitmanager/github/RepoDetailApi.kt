@@ -25,7 +25,7 @@ import javax.net.ssl.SSLException
 class RepoDetailApi(
     private val config: GithubConfig,
     private val tokenProvider: () -> String?,
-    private val httpClient: OkHttpClient = DeviceFlowClient.defaultClient(),
+    private val httpClient: OkHttpClient = SharedHttpClient.get(),
 ) {
 
     /** 分支列表。GitHub 的分支接口最多返回 100 条/页。*/

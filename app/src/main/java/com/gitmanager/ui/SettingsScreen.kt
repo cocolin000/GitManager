@@ -58,9 +58,10 @@ fun SettingsScreen(
     /** 启动时自动检查更新 */
     autoCheckUpdate: Boolean,
     onAutoCheckUpdateChange: (Boolean) -> Unit,
-    /** 高危操作验证强度 */
+    /** 高危操作验证强度（主页只展示当前档位文字） */
     dangerGuard: DangerGuard,
-    onDangerGuardChange: (DangerGuard) -> Unit,
+    /** 进入「危险操作验证」二级页 */
+    onDangerGuard: () -> Unit,
     /** API 额度查询状态 */
     rateLimit: RateLimitUi,
     /** 点「刷新额度」 */
@@ -265,64 +266,56 @@ fun SettingsScreen(
                 }
             }
 
-            // ---------------- 危险操作验证 ----------------
+            // ---------------- 危险操作验证（入口） ----------------
+            //
+            // 三档选项本身挪到二级页 DangerGuardScreen：
+            // 它们是需要逐条读说明才能选对的设置，塞在设置列里会让
+            // 主页面变得很长，而用户改这一项的频率极低。
+            //
+            // 二级页要求先验证安全密码（见 DangerGuardScreen 的注释）：
+            // 这一项决定"哪些操作要验证"，能改它就能把防护整个关掉。
             Card(
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
             ) {
-                Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
-                    Text("危险操作验证", style = MaterialTheme.typography.bodyLarge)
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        // 没设密码时三档都不生效，必须说清楚，
-                        // 否则用户会以为选了"所有高危操作"就受保护了
-                        if (hasSafetyPassword) {
-                            "选择哪些操作需要输入安全密码"
-                        } else {
-                            "未设置安全密码，以下选择暂不生效"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (hasSafetyPassword) {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        } else {
-                            MaterialTheme.colorScheme.error
-                        },
+                Row(
+                    Modifier.fillMaxWidth().clickable(onClick = onDangerGuard)
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        // 用 Lock 而不是 Security：material-icons-core 里
+                        // 没有 Security，为它引入 extended（几十 MB）不划算
+                        Icons.Default.Lock,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp),
                     )
-                    Spacer(Modifier.height(6.dp))
-                    DangerGuard.entries.forEach { guard ->
-                        Row(
-                            Modifier.fillMaxWidth()
-                                .clickable(enabled = hasSafetyPassword) {
-                                    onDangerGuardChange(guard)
-                                }
-                                .padding(vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            RadioButton(
-                                selected = dangerGuard == guard,
-                                onClick = if (hasSafetyPassword) {
-                                    { onDangerGuardChange(guard) }
-                                } else null,
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    guard.label,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = if (hasSafetyPassword) {
-                                        MaterialTheme.colorScheme.onSurface
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                )
-                                Text(
-                                    guard.description,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
+                    Spacer(Modifier.width(14.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("危险操作验证", style = MaterialTheme.typography.bodyLarge)
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            // 没设密码时三档都不生效，必须说清楚，
+                            // 否则用户会以为选了"所有高危操作"就受保护了
+                            if (hasSafetyPassword) {
+                                "当前：${dangerGuard.label}"
+                            } else {
+                                "未设置安全密码，此设置暂不生效"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (hasSafetyPassword) {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            } else {
+                                MaterialTheme.colorScheme.error
+                            },
+                        )
                     }
+                    Icon(
+                        Icons.Default.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
 

@@ -79,6 +79,21 @@ class DangerGuardTest {
         }
     }
 
+    // ---------- 二级页的进入门槛 ----------
+
+    @Test
+    fun `已设置密码时进入二级页必须验证`() {
+        // 这一项决定"防护本身是否启用"，能改它等于能关掉所有校验，
+        // 所以进入前必须验密码。这个判断错了界面看不出来 —— 页面照样打开
+        assertTrue(DangerGuard.requiresPasswordToEnter(hasPassword = true))
+    }
+
+    @Test
+    fun `未设置密码时进入二级页不验证`() {
+        // 没有可校验的东西；硬拦会把用户锁在自己家门外
+        assertFalse(DangerGuard.requiresPasswordToEnter(hasPassword = false))
+    }
+
     @Test
     fun `每档的文案都不为空`() {
         // 界面上三档都要展示 label 和 description，空的会是一片空白

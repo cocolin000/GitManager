@@ -109,7 +109,7 @@ object PatFormat {
 class GithubApiClient(
     private val config: GithubConfig,
     private val tokenProvider: () -> String?,
-    private val httpClient: OkHttpClient = DeviceFlowClient.defaultClient(),
+    private val httpClient: OkHttpClient = SharedHttpClient.get(),
     private val json: Json = DeviceFlowClient.defaultJson(),
 ) {
 
