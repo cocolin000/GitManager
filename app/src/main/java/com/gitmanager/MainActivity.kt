@@ -334,6 +334,8 @@ private fun LoggedInApp(
     var repoMenu by remember { mutableStateOf<Repo?>(null) }
     // 正在浏览 issue 的仓库（ = 不在 issue 页面）
     var issueRepo by remember { mutableStateOf<Repo?>(null) }
+    // 正在配置 Pages 的仓库（ 表示不在部署页面）
+    var deployRepo by remember { mutableStateOf<Repo?>(null) }
     // 操作结果的一次性提示
     var repoToast by remember { mutableStateOf<String?>(null) }
     var showLogoutConfirm by remember { mutableStateOf(false) }
@@ -356,6 +358,44 @@ private fun LoggedInApp(
     var pending by remember { mutableStateOf<String?>(null) }
     // 打不开链接时给出提示，不允许静默失败（规范 §7.6）
     var openFailed by remember { mutableStateOf(false) }
+
+    // ---- 部署页面：独立于仓库详情页 ----
+    // 同样从长按菜单进入，所以用独立状态而不是 openedRepo 的子页面。
+    // 与 issueRepo 互斥：进部署页时 issueRepo 一定是 null。
+    deployRepo?.let { target ->
+        val deployVm: DeployViewModel = viewModel(
+            key = "deploy-${target.id}-$session",
+            factory = viewModelFactory { initializer { DeployViewModel(tokenStore, target) } },
+        )
+        val deployUi by deployVm.ui.collectAsState()
+        // repoSnackbar 定义在下面（Scaffold 那一段），这里够不到，
+        // 所以本分支自带一个宿主 —— 与 detailVm 分支同样的做法
+        val deploySnackbar = remember { SnackbarHostState() }
+        Scaffold(snackbarHost = { SnackbarHost(deploySnackbar) }) { _ ->
+        DeployScreen(
+            repoFullName = target.fullName,
+            repoIsPrivate = target.private,
+            ui = deployUi,
+            onSelectBranch = deployVm::selectBranch,
+            onSelectPath = deployVm::selectPath,
+            onEnable = deployVm::enable,
+            onUpdate = deployVm::updateSource,
+            onDisable = deployVm::disable,
+            onReload = deployVm::reload,
+            onOpenUrl = { url ->
+                // 打不开不能静默（规范 §7.6）
+                if (!com.gitmanager.util.WebLauncher.open(context, url)) {
+                    scope.launch {
+                        deploySnackbar.showSnackbar("打不开链接，设备上没有可用的浏览器")
+                    }
+                }
+            },
+            onDismissNotice = deployVm::clearNotice,
+            onBack = { deployRepo = null },
+        )
+        }
+        return@LoggedInApp
+    }
 
     // ---- Issue 浏览：独立于仓库详情页 ----
     // 从远端列表长按进入，所以它不是 openedRepo 的子页面，
@@ -965,6 +1005,11 @@ private fun LoggedInApp(
                 val t = repoMenu
                 repoMenu = null
                 issueRepo = t
+            },
+            onDeploy = {
+                val t = repoMenu
+                repoMenu = null
+                deployRepo = t
             },
             onDismiss = { repoMenu = null },
             onDelete = {

@@ -13,6 +13,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.gitmanager.github.PagesApi
 import com.gitmanager.github.Repo
 
 /**
@@ -41,10 +42,13 @@ fun RemoteRepoActionSheet(
     onSetDefaultBranch: (String) -> Unit = {},
     /** 打开这个仓库的 issue 列表 */
     onOpenIssues: () -> Unit = {},
+    /** 打开「部署页面」（GitHub Pages 配置）*/
+    onDeploy: () -> Unit = {},
     canDeleteRepo: Boolean? = null,
     loadBranches: suspend () -> List<String> = { emptyList() },
 ) {
     var showRename by remember { mutableStateOf(false) }
+    var showDeployBlocked by remember { mutableStateOf(false) }
     var showDelete by remember { mutableStateOf(false) }
     var showDefaultBranch by remember { mutableStateOf(false) }
 
@@ -86,6 +90,24 @@ fun RemoteRepoActionSheet(
                 subtitle = if (repo.openIssues > 0) "${repo.openIssues} 个打开" else "暂无打开的 issue",
             ) { onOpenIssues() }
             Divider(Modifier.padding(horizontal = 20.dp))
+            // 私有仓库直接不给入口 —— 免费账号的私有仓库不能用 Pages，
+            // 真去请求会 403。副标题就把原因说出来，不让用户点进去才发现。
+            SheetAction(
+                label = "部署页面",
+                subtitle = if (repo.private) {
+                    "私有仓库不支持（免费账号）"
+                } else {
+                    "把 docs 目录发布成网页"
+                },
+                danger = false,
+            ) {
+                if (!PagesApi.canDeploy(repo.private)) {
+                    showDeployBlocked = true
+                } else {
+                    onDeploy()
+                }
+            }
+            Divider(Modifier.padding(horizontal = 20.dp))
             SheetAction(
                 label = if (repo.private) "改为公开" else "改为私有",
                 subtitle = if (repo.private) {
@@ -104,6 +126,13 @@ fun RemoteRepoActionSheet(
                 danger = true,
             ) { showDelete = true }
         }
+    }
+
+    if (showDeployBlocked) {
+        DeployBlockedDialog(
+            repo = repo,
+            onDismiss = { showDeployBlocked = false },
+        )
     }
 
     if (showRename) {
@@ -140,6 +169,54 @@ fun RemoteRepoActionSheet(
             },
         )
     }
+}
+
+/**
+ * 「私有仓库不能部署」的提示。
+ *
+ * 按官方文档，GitHub Free 账号的仓库**必须公开**才能用 Pages；
+ * 真去请求会 403。与其让用户点进二级页再撞错，不如在这里直接说清楚。
+ *
+ * 不做成"入口禁用"的灰色按钮：禁用的按钮点不了，用户不知道为什么，
+ * 会反复点然后以为 App 坏了。给出原因和出路更好。
+ */
+@Composable
+private fun DeployBlockedDialog(
+    repo: Repo,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("没有权限") },
+        text = {
+            Column {
+                Text(repo.fullName, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "这是私有仓库。免费账号的私有仓库不能使用 GitHub Pages —— " +
+                        "GitHub 要求这类仓库必须是公开的。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(10.dp))
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    shape = MaterialTheme.shapes.small,
+                ) {
+                    Text(
+                        "解决办法：先把仓库改成公开（本菜单里的「改为公开」），" +
+                            "或者换一个公开仓库来部署。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(10.dp),
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("知道了") }
+        },
+    )
 }
 
 /**
