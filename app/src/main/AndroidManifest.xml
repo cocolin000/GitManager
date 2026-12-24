@@ -15,6 +15,18 @@
         android:maxSdkVersion="29" />
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
         tools:ignore="ScopedStorage" />
+
+    <!-- ===== 应用内 MCP 服务（后台保活）=====
+         保活需要三样东西，缺一样效果都会打折（设置 → 权限获取 里有逐个引导）：
+           - 通知：前台服务的常驻通知，Android 13+ 要运行时申请
+           - 前台服务：把进程提到前台级优先级，不被当缓存进程回收
+           - 悬浮窗：一个显示 "GM" 的小窗，让进程保持「可感知」
+         注意 FOREGROUND_SERVICE_SPECIAL_USE 是 Android 14 起必须声明的类型，
+         不声明直接 startForeground 会抛 ForegroundServiceStartNotAllowedException。 -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <application
         android:name=".GitManagerApp"
         android:label="GitManager"
@@ -30,6 +42,19 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+
+        <!-- MCP 服务的前台服务（仅用于保活，不承载业务逻辑）。
+             exported=false：只有本 App 能启停它。
+             specialUse 类型 + 下面的 property 是 Android 14 的硬要求：
+             没有 foregroundServiceType 会在 startForeground 时抛异常。 -->
+        <service
+            android:name=".mcp.McpService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="local MCP server for AI clients" />
+        </service>
 
         <!-- 日志导出（规范 D.8）：FileProvider 把私有目录里的文件
              以 content:// 形式临时授权给接收方 App -->

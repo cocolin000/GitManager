@@ -15,6 +15,7 @@ import com.gitmanager.git.IgnoreProfile
 import com.gitmanager.github.LicenseTemplate
 import com.gitmanager.github.LicenseText
 import com.gitmanager.git.OpenResult
+import com.gitmanager.git.RepoLocks
 import com.gitmanager.git.OpResult
 import com.gitmanager.git.ResetMode
 import com.gitmanager.git.RemoteInfo
@@ -24,6 +25,7 @@ import com.gitmanager.git.StashEntry
 import com.gitmanager.git.TagInfo
 import com.gitmanager.git.RepoStatus
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -31,7 +33,31 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.Executor
 import java.util.concurrent.Executors
+
+/**
+ * 「单线程串行 + 每个任务外面套 [RepoLocks]」的执行器。
+ *
+ * 单线程是为了 JGit 不并发；套锁是因为 MCP 服务是从 HTTP 线程池调进来的，
+ * 那是**另一条**入口，和这个单线程之间没有任何同步 ——
+ * 两个线程同时写 index 就是 "index.lock exists"。
+ * 锁套在 Executor 的每个任务上而不是逐个 withContext 改，是为了不漏。
+ *
+ * # 千万别把锁套在 ThreadFactory 的 Runnable 上
+ *
+ * 那个 Runnable 不是任务，是线程池的 **Worker**：它的 run() 里面是
+ * 「取任务 → 执行」的无限循环，线程活着就不会返回。套上去等于这个线程
+ * 从创建起就一直持锁 —— MCP 那边每次调 git 工具都会等满
+ * `LOCK_TIMEOUT_MS` 然后报「仓库正被占用」，一起都是这个原因。
+ * 单独提成函数就是为了能用单测把这个坑钉住（见 GitDispatcherLockTest）。
+ */
+internal fun lockingSingleThreadDispatcher(name: String): CoroutineDispatcher {
+    val pool = Executors.newSingleThreadExecutor { r -> Thread(r, name) }
+    return Executor { task ->
+        pool.execute { RepoLocks.withLock { task.run() } }
+    }.asCoroutineDispatcher()
+}
 
 /** 本地仓库页的顶层界面状态 */
 sealed interface LocalUiState {
@@ -96,6 +122,31 @@ data class RecentRepo(
 )
 
 /**
+ * 切走底部 tab 时，能不能把这个已打开的仓库关掉、回到「最近仓库」列表。
+ *
+ * 抽成纯函数是为了能测：判断错了的表现是"用户只是切了个 tab，
+ * 正在跑的操作就被打断了"，这种失败在界面上一闪而过，只看日志也未必看得出来。
+ *
+ * 不能复位的情况：
+ *  - 已经在 Picker：没什么可关的
+ *  - busy（提交/推送/暂存等写操作进行中）：关掉句柄会让后续步骤全部失败
+ *  - inProgress（合并/变基做到一半、有冲突待解决）：回来会落到一个
+ *    "冲突还在、刚才解得一半的编辑没了"的页面
+ *  - clone 进行中：进度条那边还在跑，关掉仓库句柄等于把它的目标目录收走
+ * 其余状态（Error / NeedPermission 之类）没有句柄要关，但界面同样
+ * 该回到可以重新选仓库的首页，所以算可复位。
+ */
+internal fun canResetToPicker(state: LocalUiState, cloning: Boolean): Boolean {
+    if (cloning) return false
+    return when (state) {
+        is LocalUiState.Picker -> false
+        is LocalUiState.Ready -> !state.busy && !state.inProgress
+        is LocalUiState.EmptyRepo -> !state.busy
+        else -> true
+    }
+}
+
+/**
  * clone 的进行状态。
  *
  * running=false 时表示"结束了"，用 success 区分结果，
@@ -147,10 +198,9 @@ class LocalRepoViewModel(
     private val tokenProvider: () -> String? = { null },
 ) : ViewModel() {
 
-    // 单线程串行执行器：一个 App 进程内所有 JGit 调用都走它
-    private val gitThread: CoroutineDispatcher =
-        Executors.newSingleThreadExecutor { r -> Thread(r, "jgit-worker") }
-            .asCoroutineDispatcher()
+    // 单线程串行执行器：一个 App 进程内所有 JGit 调用都走它。
+    // 每个**任务**外面套一层 RepoLocks —— 见 lockingSingleThreadDispatcher 的注释。
+    private val gitThread: CoroutineDispatcher = lockingSingleThreadDispatcher("jgit-worker")
 
     private val _state = MutableStateFlow<LocalUiState>(
         LocalUiState.Picker(loadRecent())
@@ -269,7 +319,11 @@ class LocalRepoViewModel(
             val name = resolveCloneName(url, repoName)
             val target = File(parentDir, name)
 
-            val result = withContext(gitThread) {
+            // clone 不占 RepoLocks：目标是个全新目录，和当前打开的仓库
+            // 没有共享状态（和 MCP 那边的 clone_repo 一样）。
+            // 占着锁的话，一次大仓库 clone（几分钟）会把 MCP 的所有 git 调用
+            // 全卡到超时 —— 而它们本来跟这次 clone 毫无关系。
+            val result = withContext(Dispatchers.IO) {
                 GitRemote.clone(
                     url = url,
                     targetDir = target,
@@ -614,6 +668,22 @@ class LocalRepoViewModel(
             withContext(gitThread) { closeRepo() }
             _state.value = LocalUiState.Picker(loadRecent())
         }
+    }
+
+    /**
+     * 回到「最近仓库」列表 —— 切走底部 tab 时调用。
+     *
+     * 为什么要单独一个方法而不是直接 [close]：**正在忙的时候不能打断**。
+     * 提交/推送/合并这类操作跑到一半时把仓库句柄关掉，后面的步骤会全部失败，
+     * 用户看到的是一次莫名其妙的报错 —— 而他只是切了个 tab。
+     * clone 也一样（虽然 clone 的进度有单独的状态，跑着时 state 还停在 Picker）。
+     *
+     * 被跳过的情况：用户回来后仍停在那个仓库，等他下次再切走时（通常已经不忙了）
+     * 自然就复位了 —— 这比打断重要操作划算。
+     */
+    fun resetToPickerIfIdle() {
+        if (!canResetToPicker(_state.value, cloning = _cloneProgress.value?.running == true)) return
+        close()
     }
 
     private fun closeRepo() {
@@ -1064,8 +1134,43 @@ class LocalRepoViewModel(
         }
     }
 
-    fun deleteTag(name: String) {
-        mutate(okMessage = "已删除标签 $name", errPrefix = "删除标签失败") { r -> r.deleteTag(name) }
+    /**
+     * 删除标签。
+     *
+     * @param alsoRemote true = 先把远端 origin 上的同名标签删掉，成功了再删本地；
+     *   false = 只删本地（原来的行为）。
+     *
+     * **顺序是硬要求：先远端、后本地。**
+     * 反过来（先删本地）会卡在一个用户救不回来的状态：远端还留着、
+     * 本地列表里却没有它了，界面上再也点不到这个标签，只能去命令行或网页删。
+     * 现在这个顺序下，远端失败就一个本地都不动，可以直接重试；
+     * 万一远端删成功、本地删除失败（极少），再点一次即可 ——
+     * 那时远端返回的是 "本来就没有"，仍算成功，等于把状态修正过来。
+     *
+     * 远端删除走 [GitRemote.deleteRemoteTag]，不 force、不改写历史；
+     * 远端本来就没有这个标签也算成功（见该函数的注释）。
+     */
+    fun deleteTag(name: String, alsoRemote: Boolean = true) {
+        if (!alsoRemote) {
+            mutate(okMessage = "已删除标签 $name", errPrefix = "删除标签失败") { r -> r.deleteTag(name) }
+            return
+        }
+        runNetwork("删除标签") { r ->
+            val remote = GitRemote.deleteRemoteTag(r, name, token = tokenProvider())
+            if (remote is OpResult.Failed) {
+                // 远端没删掉就到此为止：本地标签保持原样，用户可以直接重试
+                remote
+            } else {
+                val remoteMsg = (remote as? OpResult.Done)?.message ?: "远端标签已删除"
+                runCatching { r.deleteTag(name) }.fold(
+                    onSuccess = { OpResult.Done("$remoteMsg，本地标签 $name 也已删除") },
+                    onFailure = { e ->
+                        AppLog.w(TAG, "远端标签已删除但本地删除失败 $name：${e.message}")
+                        OpResult.Failed("$remoteMsg，但本地标签删除失败：${e.message}")
+                    },
+                )
+            }
+        }
     }
 
     // ---------------------------------------------------------------- 储藏

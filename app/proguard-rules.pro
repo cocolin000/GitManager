@@ -22,6 +22,20 @@
 -dontwarn com.google.crypto.tink.**
 -dontwarn javax.annotation.**
 
+# ===== JGit 的 NLS 文本包（反射，必须 keep 类名/构造/字段）=====
+# JGit 的提示文案不是硬编码常量，而是从 JGitText.properties 反射灌进
+# org.eclipse.jgit.internal.JGitText 的 public String 字段：
+#   GlobalBundleCache: bundleClass.getDeclaredConstructor().newInstance()
+#   TranslationBundle.load:
+#       ResourceBundle.getBundle(clazz.getName(), locale, cl)
+#       clazz.getFields() → 逐个 Field.set(按字段名取 properties 里的值)
+# 三处依赖的东西正好都是 R8 会改的：类名、无参构造、public 字段名。
+# 全混淆（release 包）下会抛：
+#   NoSuchMethodException: r7.a.<init> []      ← 类被改名成 r7.a 且构造被删
+# 症状：push/pull 时才失败，报的还是这种混淆名，看不出源头。
+# 注意不能在 `class` 前面只写一个 `*`：那样匹配不到带包的类。
+-keep class ** extends org.eclipse.jgit.nls.TranslationBundle { *; }
+
 # ===== JGit 在 Android 上缺的可选依赖 =====
 # JGit 是为 JVM 写的，它引用了三类 Android 上不存在的 API：
 #   java.lang.management / javax.management —— JMX 监控（WindowCache、GC 的 PID 锁）

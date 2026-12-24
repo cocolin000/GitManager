@@ -14,6 +14,8 @@ import org.eclipse.jgit.lib.Repository
 import org.eclipse.jgit.revwalk.RevWalk
 import org.eclipse.jgit.storage.file.FileRepositoryBuilder
 import org.eclipse.jgit.treewalk.CanonicalTreeParser
+import org.eclipse.jgit.treewalk.FileTreeIterator
+import org.eclipse.jgit.treewalk.filter.PathFilter
 import org.eclipse.jgit.util.io.DisabledOutputStream
 import java.io.File
 import java.io.IOException
@@ -79,6 +81,9 @@ class GitRepo private constructor(
 
         /** 变基"继续"时最多推进多少步，纯防御性上限 */
         private const val MAX_REBASE_STEPS = 200
+
+        /** 工作区 diff 的默认输出上限（字符数）。*/
+        const val DEFAULT_WORKING_DIFF_LIMIT = 40_000
 
         /** 仓库根目录的标志：有 .git 就算 */
         fun isRepo(dir: File): Boolean =
@@ -432,6 +437,87 @@ class GitRepo private constructor(
         DiffEntry.ChangeType.DELETE -> ChangeType.Deleted
         DiffEntry.ChangeType.RENAME -> ChangeType.Renamed
         DiffEntry.ChangeType.COPY -> ChangeType.Copied
+    }
+
+    /**
+     * 工作区里**尚未提交**的改动（unified diff 文本，包含已暂存与未暂存）。
+     *
+     * 口径是「工作区 vs HEAD」：已暂存的新增、已改未暂存、已删除都能看到。
+     * **未跟踪的新文件不在里面** —— 要看 [status] 的 `state=Untracked`。
+     *
+     * 为什么不带未跟踪文件：把工作区所有文件按"新增"展开，
+     * 一个没配好 .gitignore 的仓库（build/、node_modules/）会瞬间
+     * 输出几十万行，把调用方的上下文直接撑爆。
+     *
+     * 实现说明（踩过的坑）：
+     * - 不能用 `git.diff()`（JGit 的 DiffCommand）。它默认比的是
+     *   **index ↔ 工作区**（等价 `git diff`），看不到已暂存的新增文件；
+     *   要 `setCached(true)` 才是 HEAD ↔ index，看不到未暂存改动。
+     *   要的是两者合起来的"vs HEAD"，只能自己用 DiffFormatter 比。
+     * - 扫完再按 status 里**已跟踪**的路径过滤，顺手把忽略/未跟踪的排掉。
+     *
+     * @param path 只看某个文件（相对仓库根）， = 全部
+     * @param maxChars 输出上限；超了就截断并在 [WorkingDiff.truncated] 标出
+     */
+    fun workingDiff(path: String? = null, maxChars: Int = DEFAULT_WORKING_DIFF_LIMIT): WorkingDiff {
+        val st = status()
+        // 空仓库（还不够一次提交）：没有 HEAD 可比
+        if (st.head == null) return WorkingDiff("", truncated = false)
+
+        // 只保留已跟踪且有改动的路径 —— 未跟踪的留给 status
+        val tracked = st.files.filter { it.state != FileState.Untracked }.map { it.path }.toSet()
+        if (tracked.isEmpty()) return WorkingDiff("", truncated = false)
+
+        val headTree = repo.resolve("HEAD^{tree}") ?: return WorkingDiff("", truncated = false)
+        val oldParser = CanonicalTreeParser().apply {
+            repo.newObjectReader().use { reset(it, headTree) }
+        }
+
+        val out = BoundedOutputStream(maxChars)
+        DiffFormatter(out).apply {
+            setRepository(repo)
+            isDetectRenames = true
+        }.use { df ->
+            df.scan(oldParser, FileTreeIterator(repo))
+                .filter { e -> e.newPath in tracked || e.oldPath in tracked }
+                .filter { e -> path == null || e.newPath == path || e.oldPath == path }
+                .forEach { df.format(it) }
+        }
+        return WorkingDiff(out.text(), out.truncated)
+    }
+
+    /**
+     * 有上限的输出流。
+     *
+     * 先用 ByteArrayOutputStream 收齐再截断是不行的：超大的 diff
+     * 在"收齐"那一步就已经把内存吃掉了几百 MB。这里到上限就丢弃后续字节。
+     */
+    private class BoundedOutputStream(private val limit: Int) : java.io.OutputStream() {
+        private val buf = java.io.ByteArrayOutputStream()
+        var truncated: Boolean = false
+            private set
+
+        override fun write(b: Int) {
+            if (buf.size() >= limit) { truncated = true; return }
+            buf.write(b)
+        }
+
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            val room = limit - buf.size()
+            if (room <= 0) { truncated = true; return }
+            if (len > room) {
+                buf.write(b, off, room)
+                truncated = true
+            } else {
+                buf.write(b, off, len)
+            }
+        }
+
+        /**
+         * 截断点可能正好切在一个 UTF-8 多字节字符中间，
+         * 直接 decode 会在末尾留一个替换符（U+FFFD）—— 不影响阅读。
+         */
+        fun text(): String = buf.toString("UTF-8")
     }
 
     /** 读某个文件在某个提交里的内容（用于 diff 查看） */

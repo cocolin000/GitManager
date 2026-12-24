@@ -116,4 +116,35 @@ class ReleaseModelTest {
         assertEquals("ZIP", AssetKind.Zip.label())
         assertEquals("FILE", AssetKind.Other.label())
     }
+    @Test
+    fun totalDownloads_sums_every_asset() {
+        // 真实响应里那个附件是 42 次
+        assertEquals(42, parse().totalDownloads)
+
+        // 多个附件求和
+        val multi = Release(
+            id = 1,
+            assets = listOf(
+                ReleaseAsset(id = 1, name = "app-release.apk", downloadCount = 10),
+                ReleaseAsset(id = 2, name = "source.zip", downloadCount = 5),
+                ReleaseAsset(id = 3, name = "checksums.txt", downloadCount = 0),
+            ),
+        )
+        assertEquals(15, multi.totalDownloads)
+    }
+
+    @Test
+    fun totalDownloads_is_zero_when_there_are_no_assets() {
+        assertEquals(0, Release(id = 1).totalDownloads)
+    }
+
+    @Test
+    fun totalDownloads_recomputes_after_copy() {
+        // lazy 是每个实例自己的：copy 之后必须按新的 assets 重算，
+        // 不然改完附件列表还能读到旧数字
+        val a = Release(id = 1, assets = listOf(ReleaseAsset(id = 1, name = "a.apk", downloadCount = 1)))
+        val b = a.copy(assets = listOf(ReleaseAsset(id = 1, name = "a.apk", downloadCount = 999)))
+        assertEquals(1, a.totalDownloads)
+        assertEquals(999, b.totalDownloads)
+    }
 }

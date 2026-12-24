@@ -479,7 +479,8 @@ class TokenStore private constructor(
         private val map = mutableMapOf<String, Any?>()
         override fun getAll(): MutableMap<String, *> = map
         override fun getString(key: String, def: String?): String? = map[key] as? String ?: def
-        override fun getStringSet(key: String, def: MutableSet<String>?) = def
+        override fun getStringSet(key: String, def: MutableSet<String>?) =
+            (map[key] as? Set<String>)?.toMutableSet() ?: def
         override fun getInt(key: String, def: Int) = map[key] as? Int ?: def
         override fun getLong(key: String, def: Long) = map[key] as? Long ?: def
         override fun getFloat(key: String, def: Float) = map[key] as? Float ?: def

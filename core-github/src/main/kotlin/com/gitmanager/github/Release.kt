@@ -51,6 +51,18 @@ data class Release(
         return if (lastBreak > maxChars / 2) cut.substring(0, lastBreak) else cut
     }
 
+    /**
+     * 所有附件的下载次数之和（列表页每行都要显示）。
+     *
+     * `by lazy` 而不是普通 getter：列表页每一行都会读它，普通 getter 会在
+     * **每次重组**时把 assets 上的 sum 重算一遍（附件多的版本就是几十次加法 ×
+     * 每一帧）。lazy 只算一次；data class 的 copy 会重新初始化，不会读到旧值。
+     *
+     * 数据来源是**已经加载好的** assets（`/releases` 列表接口本身就带
+     * download_count）—— 为了这个数字去逐个 release 拉详情是没必要的请求。
+     */
+    val totalDownloads: Int by lazy { assets.sumOf { it.downloadCount } }
+
     /** 只有一个 zip 时直接显示它，避免多一层点击。*/
     val primaryZipAsset: ReleaseAsset?
         get() = assets.firstOrNull {

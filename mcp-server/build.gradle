@@ -1,0 +1,59 @@
+plugins {
+    id 'org.jetbrains.kotlin.jvm'
+}
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+}
+
+kotlin {
+    jvmToolchain(17)
+}
+
+dependencies {
+    // 两个都是纯 JVM 模块（零 Android 依赖），可以直接复用。
+    //
+    // core-git 是后来才加的：这个 MCP 的用途是让别的 AI 通过 App 做
+    // **本地仓库的版本管理**（status/commit/分支/推送），不接 core-git
+    // 就只能在 GitHub 平台上点点赞，够不到真正的 git 工作流。
+    // 桌面 jar（stdio）不注册这批工具，见 ToolContext.registry。
+    implementation project(':core-github')
+    implementation project(':core-git')
+
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.jetbrains.kotlinx:kotlinx-coroutines-test:1.7.3'
+    testImplementation 'com.squareup.okhttp3:mockwebserver:4.12.0'
+}
+
+/**
+ * 可执行的 fat jar：给 MCP 客户端用 `java -jar` 直接启动。
+ *
+ * 客户端配置里写一行命令就行，不需要先装依赖、不需要 classpath 拼接。
+ */
+tasks.register('fatJar', Jar) {
+    group = 'build'
+    description = '打包成可直接运行的单个 jar（含所有依赖）'
+    archiveFileName = 'gitmanager-mcp.jar'
+    // 依赖 jar 里都有 META-INF/index 之类的重复文件，不设策略会直接报错
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+
+    manifest {
+        attributes(
+            'Main-Class': 'com.gitmanager.mcp.MainKt',
+            'Implementation-Version': project.version,
+        )
+    }
+
+    from sourceSets.main.output
+    dependsOn configurations.runtimeClasspath
+    from {
+        configurations.runtimeClasspath.collect { it.isDirectory() ? it : zipTree(it) }
+    }
+
+    // 依赖 jar 可能带签名文件。合并后签名对不上，JVM 会抛
+    // "Invalid signature file digest" 而拒绝启动。
+    exclude 'META-INF/*.SF', 'META-INF/*.DSA', 'META-INF/*.RSA', 'META-INF/*.EC'
+    exclude 'META-INF/MANIFEST.MF'
+    exclude 'module-info.class'
+}

@@ -1,0 +1,12 @@
+{
+  "_comment": "把绝对路径改成本机实际路径后，拷进 MCP 客户端的配置文件。Claude Desktop 在 macOS 是 ~/Library/Application Support/Claude/claude_desktop_config.json",
+  "mcpServers": {
+    "gitmanager": {
+      "command": "java",
+      "args": ["-jar", "/ABSOLUTE/PATH/TO/gitmanager-mcp.jar"],
+      "env": {
+        "GITHUB_TOKEN": "ghp_xxxxxxxxxxxxxxxxxxxx"
+      }
+    }
+  }
+}

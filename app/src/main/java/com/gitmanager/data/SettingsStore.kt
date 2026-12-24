@@ -131,13 +131,102 @@ class SettingsStore private constructor(private val sp: SharedPreferences) {
         get() = DangerGuard.fromKey(sp.getString(KEY_DANGER_GUARD, null))
         set(v) = sp.edit().putString(KEY_DANGER_GUARD, v.key).apply()
 
-    private companion object {
-        const val KEY_ACCENT = "accent"
-        const val KEY_LAST_UPDATE_CHECK = "last_update_check_at"
-        const val KEY_AUTO_REFRESH_REMOTE = "auto_refresh_remote"
-        const val KEY_SAFETY_HASH = "safety_password_hash"
-        const val KEY_SAFETY_SALT = "safety_password_salt"
-        const val KEY_AUTO_CHECK_UPDATE = "auto_check_update"
-        const val KEY_DANGER_GUARD = "danger_guard"
+    // ==================== 应用内 MCP 服务 ====================
+
+    /**
+     * MCP 服务是否开启。
+     *
+     * 默认关：它在本地起一个 HTTP 端口，属于"用户没要求就不该开"的行为。
+     * 开启后 App 启动时自动恢复（开关状态是用户的决定，不该每次重启都问一遍）。
+     */
+    var mcpEnabled: Boolean
+        get() = sp.getBoolean(KEY_MCP_ENABLED, false)
+        set(v) = sp.edit().putBoolean(KEY_MCP_ENABLED, v).apply()
+
+    /**
+     * MCP 服务端口。
+     *
+     * 默认 8848。取值非法（<1024 或 >65535）时回落到默认值而不是抛异常 ——
+     * 存进去的值可能来自旧版本或被手改，读到坏值就崩会让用户连设置页都进不去。
+     * 1024 以下是特权端口，普通 App 绑不上，所以也不允许填。
+     */
+    var mcpPort: Int
+        get() {
+            val p = sp.getInt(KEY_MCP_PORT, DEFAULT_MCP_PORT)
+            return if (p in MIN_MCP_PORT..MAX_MCP_PORT) p else DEFAULT_MCP_PORT
+        }
+        set(v) = sp.edit().putInt(KEY_MCP_PORT, v).apply()
+
+    /**
+     * MCP 访问令牌（HTTP 的 Authorization: Bearer）。
+     *
+     * 必须每台设备都不同、且不可猜：Android 上 127.0.0.1 **不是** App 间
+     * 的隔离通道 —— 同机任意有 INTERNET 权限的 App 都能连这个端口。
+     * 而 App 自己也监听局域网 IP，那更是同一网段的设备都能访问。
+     *
+     * 首次读取时生成并落盘，之后保持不变（客户端配置好了不该自己变）。
+     */
+    val mcpToken: String
+        get() {
+            sp.getString(KEY_MCP_TOKEN, null)?.takeIf { it.isNotBlank() }?.let { return it }
+            val fresh = newMcpToken()
+            sp.edit().putString(KEY_MCP_TOKEN, fresh).apply()
+            return fresh
+        }
+
+    /**
+     * 是否要求客户端带访问令牌（Authorization: Bearer）。
+     *
+     * 默认 **true**（要求）—— 关掉它等于把端口敞开：Android 上 127.0.0.1
+     * 不是 App 间的隔离通道，同机任何有 INTERNET 权限的 App 都能连；
+     * 服务还监听局域网地址，同一 Wi-Fi 下的设备也能连。
+     *
+     * 允许关掉是为了「客户端不支持自定义请求头 / 就想省事」这类场景 ——
+     * 这是用户对自己设备的决定，但 UI 上要明确警示。
+     */
+    var mcpRequireToken: Boolean
+        get() = sp.getBoolean(KEY_MCP_REQUIRE_TOKEN, true)
+        set(v) = sp.edit().putBoolean(KEY_MCP_REQUIRE_TOKEN, v).apply()
+
+    /** 重置令牌：旧的立刻失效（客户端需要重新配置）。*/
+    fun resetMcpToken(): String {
+        val fresh = newMcpToken()
+        sp.edit().putString(KEY_MCP_TOKEN, fresh).apply()
+        return fresh
+    }
+
+    /**
+     * 被停用的工具名。空集 = 全部启用。
+     *
+     * 存"停用的"而不是"启用的"：默认应当全部工具可用，
+     * 这样新版本新增工具时不需要迁移数据 —— 新工具默认就是开着的。
+     */
+    var mcpDisabledTools: Set<String>
+        get() = sp.getStringSet(KEY_MCP_DISABLED_TOOLS, emptySet())?.toSet() ?: emptySet()
+        set(v) = sp.edit().putStringSet(KEY_MCP_DISABLED_TOOLS, v).apply()
+
+    private fun newMcpToken(): String {
+        val bytes = ByteArray(16)
+        java.security.SecureRandom().nextBytes(bytes)
+        return bytes.joinToString("") { "%02x".format(it) }
+    }
+
+    companion object {
+        private const val KEY_ACCENT = "accent"
+        private const val KEY_LAST_UPDATE_CHECK = "last_update_check_at"
+        private const val KEY_AUTO_REFRESH_REMOTE = "auto_refresh_remote"
+        private const val KEY_SAFETY_HASH = "safety_password_hash"
+        private const val KEY_SAFETY_SALT = "safety_password_salt"
+        private const val KEY_AUTO_CHECK_UPDATE = "auto_check_update"
+        private const val KEY_DANGER_GUARD = "danger_guard"
+        private const val KEY_MCP_ENABLED = "mcp_enabled"
+        private const val KEY_MCP_PORT = "mcp_port"
+        private const val KEY_MCP_TOKEN = "mcp_token"
+        private const val KEY_MCP_DISABLED_TOOLS = "mcp_disabled_tools"
+        private const val KEY_MCP_REQUIRE_TOKEN = "mcp_require_token"
+
+        const val DEFAULT_MCP_PORT = 8848
+        const val MIN_MCP_PORT = 1024
+        const val MAX_MCP_PORT = 65535
     }
 }

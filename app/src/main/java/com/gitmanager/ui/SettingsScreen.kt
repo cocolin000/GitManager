@@ -19,8 +19,14 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
@@ -68,8 +74,23 @@ fun SettingsScreen(
     onRefreshRateLimit: () -> Unit,
     /** 当前账号的登录名（未登录时为空） */
     accountLogin: String? = null,
+    /** MCP 服务总开关状态 */
+    mcpEnabled: Boolean,
+    /** MCP 服务状态文案（运行中 / 未开启 / 启动失败…） */
+    mcpStateText: String,
+    onMcpEnabledChange: (Boolean) -> Unit,
+    /** 进入 MCP 服务二级页（地址、令牌、工具开关） */
+    onMcpOpen: () -> Unit,
+    /** 进入「权限获取」二级页 */
+    onPermissions: () -> Unit,
+    /** 三项权限的授权概况（列表副标题用） */
+    permissionSummary: String,
 ) {
     BackHandler(enabled = true, onBack = onBack)
+
+    // 「关于」分组里的两份说明：查一下就走的对话框
+    var showLicenses by remember { mutableStateOf(false) }
+    var showDisclaimer by remember { mutableStateOf(false) }
 
     Scaffold(
         topBar = {
@@ -130,36 +151,17 @@ fun SettingsScreen(
                 }
             }
 
+            // ---------------- 安全与权限 ----------------
+            //
+            // 三件事互为条件，放在一张卡里而不是三张：
+            // 安全密码决定"要不要验证"，危险操作验证决定"哪些操作要验证"，
+            // 权限获取决定"这个 App 能碰设备的哪些能力"。
+            // 拆开摆的时候「没设安全密码，此设置暂不生效」这句提示
+            // 隔着两张卡片，读起来像是两条无关的设置。
+            SectionHeader("安全与权限")
             Card(
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-            ) {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("操作后自动刷新", style = MaterialTheme.typography.bodyLarge)
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            "远端仓库改名、改可见性、删除后自动重新拉取列表，不用手动点刷新",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    // Switch 自己带最小触控区，整行不再加 clickable：
-                    // 否则点文字和点开关会各触发一次，状态翻两下等于没变
-                    Switch(
-                        checked = autoRefreshRemote,
-                        onCheckedChange = onAutoRefreshRemoteChange,
-                    )
-                }
-            }
-
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
             ) {
                 Row(
                     Modifier.fillMaxWidth().clickable(onClick = onSafetyPassword)
@@ -196,11 +198,92 @@ fun SettingsScreen(
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                Divider()
+                // ---------------- 危险操作验证（入口） ----------------
+                //
+                // 三档选项本身挪到二级页 DangerGuardScreen：
+                // 它们是需要逐条读说明才能选对的设置，塞在设置列里会让
+                // 主页面变得很长，而用户改这一项的频率极低。
+                //
+                // 二级页要求先验证安全密码（见 DangerGuardScreen 的注释）：
+                // 这一项决定"哪些操作要验证"，能改它就能把防护整个关掉。
+                Row(
+                    Modifier.fillMaxWidth().clickable(onClick = onDangerGuard)
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        // 用 Lock 而不是 Security：material-icons-core 里
+                        // 没有 Security，为它引入 extended（几十 MB）不划算
+                        Icons.Default.Lock,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(Modifier.width(14.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("危险操作验证", style = MaterialTheme.typography.bodyLarge)
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            // 没设密码时三档都不生效，必须说清楚，
+                            // 否则用户会以为选了"所有高危操作"就受保护了
+                            if (hasSafetyPassword) {
+                                "当前：${dangerGuard.label}"
+                            } else {
+                                "未设置安全密码，此设置暂不生效"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (hasSafetyPassword) {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            } else {
+                                MaterialTheme.colorScheme.error
+                            },
+                        )
+                    }
+                    Icon(
+                        Icons.Default.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Divider()
+                // ---------------- 权限获取 ----------------
+                Row(
+                    Modifier.fillMaxWidth().clickable(onClick = onPermissions)
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        Icons.Default.Info,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(Modifier.width(14.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("权限获取", style = MaterialTheme.typography.bodyLarge)
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            permissionSummary,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Icon(
+                        Icons.Default.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
 
-            // ---------------- API 额度 ----------------
-            // 放在安全密码下面、关于上面：它属于"运行时状态"，
-            // 和外观、安全这类偏好是并列的第三类内容。
+            // ---------------- 令牌与自动化 ----------------
+            //
+            // 四项都挂在同一个 GitHub 令牌上：
+            // API 额度是这个令牌还剩多少次调用（放最上面，因为它要常看），
+            // 查看令牌是去网页管理它，MCP 服务是拿它对外接 AI 客户端，
+            // 操作后自动刷新则是令牌下的远端操作做完后的收尾动作。
+            SectionHeader("令牌与自动化")
             Card(
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
@@ -264,72 +347,14 @@ fun SettingsScreen(
                         }
                     }
                 }
-            }
-
-            // ---------------- 危险操作验证（入口） ----------------
-            //
-            // 三档选项本身挪到二级页 DangerGuardScreen：
-            // 它们是需要逐条读说明才能选对的设置，塞在设置列里会让
-            // 主页面变得很长，而用户改这一项的频率极低。
-            //
-            // 二级页要求先验证安全密码（见 DangerGuardScreen 的注释）：
-            // 这一项决定"哪些操作要验证"，能改它就能把防护整个关掉。
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-            ) {
-                Row(
-                    Modifier.fillMaxWidth().clickable(onClick = onDangerGuard)
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        // 用 Lock 而不是 Security：material-icons-core 里
-                        // 没有 Security，为它引入 extended（几十 MB）不划算
-                        Icons.Default.Lock,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Spacer(Modifier.width(14.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text("危险操作验证", style = MaterialTheme.typography.bodyLarge)
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            // 没设密码时三档都不生效，必须说清楚，
-                            // 否则用户会以为选了"所有高危操作"就受保护了
-                            if (hasSafetyPassword) {
-                                "当前：${dangerGuard.label}"
-                            } else {
-                                "未设置安全密码，此设置暂不生效"
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (hasSafetyPassword) {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            } else {
-                                MaterialTheme.colorScheme.error
-                            },
-                        )
-                    }
-                    Icon(
-                        Icons.Default.KeyboardArrowRight,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-
-            // 「令牌」分组：直接跳 GitHub 网页。
-            //
-            // 为什么不在 App 内做二级页：GitHub 没有开放列出个人令牌的接口
-            // （/user/personal-access-tokens 实测 404，fine-grained 列表端点
-            // 官方标注 Only GitHub Apps can use this endpoint），
-            // App 内只能列出本机保存的那一个，反而会让用户困惑
-            // "我网页上有好几个，这里怎么只有一个"。既然如此，直接送去网页。
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-            ) {
+                Divider()
+                // 「令牌」分组：直接跳 GitHub 网页。
+                //
+                // 为什么不在 App 内做二级页：GitHub 没有开放列出个人令牌的接口
+                // （/user/personal-access-tokens 实测 404，fine-grained 列表端点
+                // 官方标注 Only GitHub Apps can use this endpoint），
+                // App 内只能列出本机保存的那一个，反而会让用户困惑
+                // "我网页上有好几个，这里怎么只有一个"。既然如此，直接送去网页。
                 Row(
                     Modifier.fillMaxWidth()
                         .clickable { onOpenUrl(PAT_SETTINGS_URL) }
@@ -362,10 +387,63 @@ fun SettingsScreen(
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                Divider()
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("操作后自动刷新", style = MaterialTheme.typography.bodyLarge)
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            "远端仓库改名、改可见性、删除后自动重新拉取列表，不用手动点刷新",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    // Switch 自己带最小触控区，整行不再加 clickable：
+                    // 否则点文字和点开关会各触发一次，状态翻两下等于没变
+                    Switch(
+                        checked = autoRefreshRemote,
+                        onCheckedChange = onAutoRefreshRemoteChange,
+                    )
+                }
+                Divider()
+                // ---------------- MCP 服务 ----------------
+                //
+                // 左边文字区可点（进二级页），右边是总开关。
+                // 注意：**整行不能加 clickable** —— Switch 自己带触控区，
+                // 整行可点会导致点文字和点开关各触发一次，状态翻两下等于没变
+                // （上面「操作后自动刷新」那条注释说的是同一件事）。
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(
+                        Modifier.weight(1f).clickable(onClick = onMcpOpen)
+                            .padding(vertical = 8.dp),
+                    ) {
+                        Text("MCP 服务", style = MaterialTheme.typography.bodyLarge)
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            "$mcpStateText · 点此查看地址与工具",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (mcpEnabled) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Switch(checked = mcpEnabled, onCheckedChange = onMcpEnabledChange)
+                }
             }
 
             // 「关于」分组。开源地址放在这里而不是「我的」页：
             // 它属于"关于这个应用"的信息，和设置是同一层级的事。
+            SectionHeader("关于")
             Card(
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
@@ -461,9 +539,95 @@ fun SettingsScreen(
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                Divider()
+
+                Row(
+                    Modifier.fillMaxWidth().clickable { showLicenses = true }
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        Icons.Default.List,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(Modifier.width(14.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("开源许可", style = MaterialTheme.typography.bodyLarge)
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            "本应用与第三方组件的许可协议",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Icon(
+                        Icons.Default.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                Divider()
+
+                Row(
+                    Modifier.fillMaxWidth().clickable { showDisclaimer = true }
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        Icons.Default.Warning,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(Modifier.width(14.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("免责声明", style = MaterialTheme.typography.bodyLarge)
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            "使用本应用前请了解这些风险",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Icon(
+                        Icons.Default.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
     }
+
+    // 两份说明性内容：查一下就走的对话框，不需要单独的二级页
+    if (showLicenses) {
+        LicensesDialog(onDismiss = { showLicenses = false }, onOpenUrl = onOpenUrl)
+    }
+    if (showDisclaimer) {
+        DisclaimerDialog(onDismiss = { showDisclaimer = false })
+    }
+
+}
+
+/**
+ * 设置页的分组标题。
+ *
+ * 左边缘取 24dp：卡片本身从 16dp 开始，卡片里的文字则在更里面
+ * （16dp 内边距 + 20dp 图标 + 14dp 间隔 = 50dp）。标题贴着卡片左缘会
+ * 看起来像这张卡片的标题，和内容文字对齐又太靠里 ——
+ * 24dp 落在两者之间，是 Material 设置页的常规位置。
+ */
+@Composable
+private fun SectionHeader(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.titleSmall,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(start = 24.dp, end = 16.dp, top = 18.dp, bottom = 2.dp),
+    )
 }
 
 /**
@@ -605,12 +769,30 @@ fun AppearanceScreen(
 }
 
 /**
- * 一行额度：名称 + "已用/总量" + 进度条。
+ * 一行额度：名称 + "剩余 / 总量" + 进度条。
  *
- * 进度条按**已用比例**填：额度归零时应该是"满格红条"，
- * 用"剩余比例"画的话归零时是空条，看起来像"没问题"，
- * 正好把最需要警觉的状态画得像最安全的状态。
+ * 进度条按**剩余比例**填：满条 = 额度充足，越短越少。
+ * 原来按已用比例画，额度几乎没用时（4978/5000）填充只有 4px 宽，
+ * 轨道又和卡片底色同色（都是 surfaceVariant）→ 看着像一条
+ * 无缘无故的绿竖线，看不出是进度条 —— 所以改成剩余口径。
+ *
+ * 危险线（剩余 ≤ 5%）时**轨道也一起染红**：这时填充本来就很短，
+ * 轨道若还是中性灰，"空条"会被读成"没问题" —— 把最需要警觉的
+ * 状态画成最安全的样子。轨道染红后余量见底时整条都是红的。
  */
+/**
+ * 额度条的填充比例：**剩余** / 总量。
+ *
+ * 单独抽出来的唯一理由是可测：这个方向搞反过一次（画成了已用比例），
+ * 界面上只表现为"条几乎空着"，肉眼很难看出是对是错。
+ */
+internal fun quotaRatio(remaining: Int, limit: Int): Float =
+    if (limit > 0) (remaining.toFloat() / limit).coerceIn(0f, 1f) else 0f
+
+/** 额度见底（剩余 ≤ 5%）：数字、填充、轨道一起变红。*/
+internal fun quotaDanger(remaining: Int, limit: Int): Boolean =
+    limit > 0 && remaining <= limit / 20
+
 @Composable
 private fun RateLimitRow(
     label: String,
@@ -618,10 +800,8 @@ private fun RateLimitRow(
     limit: Int,
     hint: String?,
 ) {
-    val usedRatio = if (limit > 0) {
-        ((limit - remaining).toFloat() / limit).coerceIn(0f, 1f)
-    } else 0f
-    val danger = limit > 0 && remaining <= limit / 20
+    val remainingRatio = quotaRatio(remaining, limit)
+    val danger = quotaDanger(remaining, limit)
 
     Column(Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -640,11 +820,17 @@ private fun RateLimitRow(
         }
         Spacer(Modifier.height(4.dp))
         LinearProgressIndicator(
-            progress = usedRatio,
+            // 按剩余比例填：满条 = 额度充足
+            progress = remainingRatio,
             modifier = Modifier.fillMaxWidth().height(4.dp),
             color = if (danger) MaterialTheme.colorScheme.error
             else MaterialTheme.colorScheme.primary,
-            trackColor = MaterialTheme.colorScheme.surfaceVariant,
+            // 轨道不能用 surfaceVariant：卡片底色本身就是 surfaceVariant，
+            // 轨道会和卡片完全重合 → 看不见轨道，只剩一小段填充。
+            // 危险时轨道与填充一起染红：余量见底时填充很短，
+            // 中性灰的空条会被读成"没问题"。
+            trackColor = (if (danger) MaterialTheme.colorScheme.error
+                else MaterialTheme.colorScheme.onSurfaceVariant).copy(alpha = 0.24f),
         )
         if (hint != null) {
             Spacer(Modifier.height(3.dp))

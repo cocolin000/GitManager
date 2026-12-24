@@ -103,6 +103,18 @@ data class CommitDetail(
 }
 
 /**
+ * 工作区未提交改动的 diff 结果。
+ *
+ * @param text unified diff 文本；没有改动时为空串
+ * @param truncated 是否因为超过上限被截断（调用方必须把这句告诉模型，
+ *   否则它会把"只看到前半段"当成"改动就这么多"）
+ */
+data class WorkingDiff(
+    val text: String,
+    val truncated: Boolean,
+)
+
+/**
  * 仓库基本状态。
  *
  * @param head 当前 HEAD 指向的提交；空仓库为 null

@@ -300,7 +300,7 @@ private fun PermissionGate(onGranted: () -> Unit) {
  *  - Download 是用户能自己用文件管理器访问、且通常不需要额外权限的位置
  * 无外部存储时回退到应用私有目录（不理想但至少能用）。
  */
-private fun defaultCloneParent(): File {
+internal fun defaultCloneParent(): File {
     val base = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
     val dir = if (base != null && base.exists()) File(base, "GitManager") else null
     return dir ?: File(Environment.getExternalStorageDirectory(), "GitManager")
@@ -513,7 +513,8 @@ private fun ReadyContent(
     onDeleteBranch: (String, Boolean) -> Unit,
     onRenameBranch: (String?, String) -> Unit,
     onCreateTag: (String, String?, Boolean) -> Unit,
-    onDeleteTag: (String) -> Unit,
+    /** 第二个参数 = 是否连远端 origin 上的同名标签一起删 */
+    onDeleteTag: (String, Boolean) -> Unit,
     onSetRemote: (String, String) -> Unit,
     onRemoveRemote: (String) -> Unit,
     onWriteGitignore: (IgnoreProfile) -> Unit,
@@ -743,6 +744,8 @@ private fun ReadyContent(
                 "储藏" -> StashesTab(state, onStash, onStashApply, onStashPop, onStashDrop)
                 "标签" -> TagsTab(
                     state = state,
+                    hasSafetyPassword = hasSafetyPassword,
+                    verifySafetyPassword = verifySafetyPassword,
                     onCreate = onCreateTag,
                     onDelete = onDeleteTag,
                     onPushTags = onPushTags,
@@ -2204,12 +2207,17 @@ private fun StashesTab(
 private fun TagsTab(
     state: LocalUiState.Ready,
     onCreate: (String, String?, Boolean) -> Unit,
-    onDelete: (String) -> Unit,
+    onDelete: (String, Boolean) -> Unit,
     onPushTags: () -> Unit,
     onFetchTags: () -> Unit,
+    hasSafetyPassword: Boolean,
+    verifySafetyPassword: (String) -> Boolean,
 ) {
     var showCreate by remember { mutableStateOf(false) }
     var deleteTarget by remember { mutableStateOf<String?>(null) }
+    // 等安全密码的标签名。写在 deleteTarget?.let 里面的话，
+    // deleteTarget 被清空的那一帧这个状态就跟着没了
+    var passwordTarget by remember { mutableStateOf<String?>(null) }
 
     Column(Modifier.fillMaxSize()) {
         Row(
@@ -2347,15 +2355,47 @@ private fun TagsTab(
     deleteTarget?.let { name ->
         AlertDialog(
             onDismissRequest = { deleteTarget = null },
-            title = { Text("删除标签？") },
-            text = { Text("将删除标签 $name，此操作不可恢复。") },
+            title = { Text("删除标签 $name？") },
+            text = {
+                Text(
+                    "「只删本地」只删这台设备上的标签。\n" +
+                        "「删本地和远端」会同时从远端 origin 上删掉同名标签" +
+                        "（远端本来就没有也算成功），别人将无法再通过这个标签取代码。\n\n" +
+                        "⚠ 如果 GitHub 上有基于这个标签的 Release，删掉标签会让那个 Release " +
+                        "变成草稿 —— 它不会被自动删除，需要你到发行版页面自己删。\n\n" +
+                        "标签删掉后不可恢复。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            },
             confirmButton = {
-                TextButton(onClick = {
-                    deleteTarget = null
-                    onDelete(name)
-                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+                Row {
+                    TextButton(onClick = {
+                        val n = name
+                        deleteTarget = null
+                        onDelete(n, false)
+                    }) { Text("只删本地") }
+                    TextButton(onClick = {
+                        val n = name
+                        deleteTarget = null
+                        if (hasSafetyPassword) passwordTarget = n else onDelete(n, true)
+                    }) { Text("删本地和远端", color = MaterialTheme.colorScheme.error) }
+                }
             },
             dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("取消") } },
+        )
+    }
+
+    passwordTarget?.let { name ->
+        SafetyPasswordDialog(
+            title = "输入安全密码",
+            message = "删除远端 origin 上的标签 $name 会让其他人下载不到这个版本，此操作需要安全密码。",
+            verify = verifySafetyPassword,
+            onVerified = {
+                passwordTarget = null
+                onDelete(name, true)
+            },
+            onDismiss = { passwordTarget = null },
         )
     }
 

@@ -211,6 +211,16 @@ private fun LatestBadge() {
     }
 }
 
+/**
+ * 下载次数的展示文本：千分位。
+ *
+ * 不分组的话 `1234567` 这种数字眼睛根本量不出量级。
+ * 固定用 Locale.US 的 `,`：中文习惯也是三位一逗，而跟随系统 Locale
+ * 在部分地区会给出 `1.234.567` 这类完全看不懂的写法。
+ */
+internal fun formatDownloadCount(n: Int): String =
+    String.format(java.util.Locale.US, "%,d", n)
+
 /** 「github-actions[bot] 发布了此 11月19日」这一行（图2）。*/
 @Composable
 private fun ReleaseByline(release: Release) {
@@ -268,10 +278,21 @@ private fun ReleaseRow(release: Release, isLatest: Boolean, onClick: () -> Unit)
             val t = TimeFormat.relative(release.publishedAt)
                 ?: TimeFormat.absolute(release.publishedAt)
                 ?: "未标注时间"
+            // 日期右边紧跟下载次数。
+            //
+            // 数字来自已经加载好的 assets（`/releases` 列表接口本身带
+            // download_count），**不额外发请求** —— 逐个 release 拉详情
+            // 只为算一个数字，在手机上既慢又费流量。
+            // 求和用的是 Release.totalDownloads（lazy），
+            // 不会在 LazyColumn 滚动时的每次重组里重算。
             Text(
-                t,
+                "$t · 下载 ${formatDownloadCount(release.totalDownloads)} 次",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                // 窄屏时让这一段先省略，保住右边的「最新发行版」徽标
+                modifier = Modifier.weight(1f, fill = false),
             )
             if (isLatest) {
                 Text(

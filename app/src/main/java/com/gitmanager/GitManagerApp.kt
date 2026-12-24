@@ -11,6 +11,7 @@ import com.gitmanager.data.TokenStore
 import com.gitmanager.data.CrashHandler
 import com.gitmanager.data.LogFileStore
 import com.gitmanager.data.LogSink
+import com.gitmanager.mcp.McpHost
 
 /**
  * 全局 Application。
@@ -37,6 +38,19 @@ class GitManagerApp : Application(), ImageLoaderFactory {
      * 构建 MasterKey（每次构建都要过一遍 Keystore，有耗时）。
      */
     lateinit var tokenStore: TokenStore
+        private set
+
+    /**
+     * 应用内 MCP 服务的主机。
+     *
+     * 挂在 Application 而不是 Activity：Activity 会因旋转/配置变化重建，
+     * 而 MCP 服务不该因为用户转了个屏就断掉。
+     *
+     * 这里只创建**不启动** —— Android 12+ 禁止后台启动前台服务，
+     * 从 Application.onCreate 启动会被系统拒绝；实际拉起放在
+     * MainActivity 进前台之后（见 ensureRunningIfEnabled 的调用点）。
+     */
+    lateinit var mcpHost: McpHost
         private set
 
     override fun onCreate() {
@@ -73,6 +87,12 @@ class GitManagerApp : Application(), ImageLoaderFactory {
             AuthHttp.install(
                 tokenStore = tokenStore,
                 clientId = BuildConfig.GITHUB_CLIENT_ID,
+            )
+
+            mcpHost = McpHost(
+                appContext = this,
+                settings = com.gitmanager.data.SettingsStore(this),
+                tokenStore = tokenStore,
             )
         }.onFailure {
             AppLog.w(TAG, "令牌自动续期装配失败，将退化为不会自动续期", it)

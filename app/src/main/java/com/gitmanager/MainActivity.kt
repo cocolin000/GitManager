@@ -89,6 +89,23 @@ private fun AppRoot(
     var autoCheckUpdate by remember { mutableStateOf(settingsStore.autoCheckUpdate) }
     var dangerGuard by remember { mutableStateOf(settingsStore.dangerGuard) }
 
+    // MCP 本地服务。主机挂在 Application 上（Activity 重建不会把它断掉），
+    // 所以这里拿到的是同一个实例。
+    val appContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
+        as com.gitmanager.GitManagerApp
+    val mcpHost = appContext.mcpHost
+    val mcpState by mcpHost.state.collectAsState()
+    var mcpEnabled by remember { mutableStateOf(settingsStore.mcpEnabled) }
+
+    // 开关是开着的就把服务拉起来。
+    // **必须在这里（UI 组合之后）而不是 Application.onCreate**：
+    // Android 12+ 禁止后台启动前台服务，从 Application 启会被系统直接拒掉。
+    LaunchedEffect(Unit) { mcpHost.ensureRunningIfEnabled() }
+
+    // McpHost 会自己改 settings.mcpEnabled（例如用户在常驻通知上点「停止」），
+    // 状态一变就把开关同步回来，否则界面与真实状态会不一致
+    LaunchedEffect(mcpState) { mcpEnabled = settingsStore.mcpEnabled }
+
     // session 每退出/切换账号就 +1。
     // ViewModel 挂在 Activity 的 ViewModelStore 上，仅靠 loggedIn 切 UI 不会销毁它，
     // 结果就是：A 退出 → B 登录 → 屏幕上还是 A 的仓库。用 key 强制换新实例。
@@ -135,6 +152,13 @@ private fun AppRoot(
                 settingsStore.dangerGuard = v
             },
             settingsStore = settingsStore,
+            mcpHost = mcpHost,
+            mcpState = mcpState,
+            mcpEnabled = mcpEnabled,
+            onMcpEnabledChange = { v ->
+                mcpEnabled = v
+                mcpHost.setEnabled(v)
+            },
             hasSafetyPassword = hasSafetyPassword,
             safetyPasswordVersion = safetyPasswordVersion,
             onSafetyPasswordChange = { safetyPasswordVersion += 1 },
@@ -177,6 +201,10 @@ private fun LoggedInApp(
     setSafetyPassword: (String) -> Unit,
     clearSafetyPassword: () -> Unit,
     settingsStore: com.gitmanager.data.SettingsStore,
+    mcpHost: com.gitmanager.mcp.McpHost,
+    mcpState: com.gitmanager.mcp.McpState,
+    mcpEnabled: Boolean,
+    onMcpEnabledChange: (Boolean) -> Unit,
     onLoggedOut: () -> Unit,
     onSessionRestart: () -> Unit,
 ) {
@@ -292,6 +320,15 @@ private fun LoggedInApp(
     val context = LocalContext.current
     // Application 实例：日志页需要它拿到 LogFileStore
     val app = context.applicationContext as com.gitmanager.GitManagerApp
+
+    // 三项手动权限的授权概况（设置页「权限获取」一行的副标题）。
+    // 每次回到设置页都会重算 —— 用户是「跳出去授权→按返回」回来的，
+    // 不重算的话副标题会一直显示"未授权"
+    val permissionSummary = buildString {
+        append("存储 ").append(if (com.gitmanager.data.AppPermissions.hasStorage(context)) "已授权" else "未授权")
+        append(" · 通知 ").append(if (com.gitmanager.data.AppPermissions.hasNotification(context)) "已授权" else "未授权")
+        append(" · 悬浮窗 ").append(if (com.gitmanager.data.AppPermissions.hasOverlay(context)) "已授权" else "未授权")
+    }
 
     /**
      * 导出日志走系统分享（规范 D.8）。
@@ -548,12 +585,33 @@ private fun LoggedInApp(
         return
     }
 
+    // 切换底部 tab 之前，先把**离开的那个** tab 复位到它自己的首页。
+    //
+    // 这些状态挂在 Activity 层（不是各自页面的 remember），所以不会随页面
+    // 被拆掉而消失：不清的话「我的」会停在设置页、本地仓库页会还开着
+    // 上次那个仓库，切走再回来看到的是半截而不是首页。
+    //
+    // 只复位离开的那个：进来的那个 tab 本来就该从它的首页开始
+    //（上一次离开时已经复位过了）；首次进入时它还没被打开过。
+    val resetTab: (AppTab) -> Unit = { from ->
+        when (from) {
+            // 仓库详情是整屏渲染（盖住底栏）的，正常情况下切不到别处；
+            // 但一旦以后底栏常驻，这里不清就会停在详情页
+            AppTab.Remote -> openedRepo = null
+            // 忙的时候不打断，交给 VM 自己判断（见 resetToPickerIfIdle）
+            AppTab.Local -> localVm.resetToPickerIfIdle()
+            AppTab.Mine -> minePage = MinePage.Root
+        }
+    }
+
     // ---- 第 6 层：非首页 tab 按返回切回远端 ----
     // 第 7 层（双击退出）用系统默认行为，不拦截。
     // 「我的」子页面要先消费返回（日志/账号管理 → 我的），
     // 否则按返回会直接从子页面跳回仓库列表，层级显得很怪
     BackHandler(enabled = minePage != MinePage.Root) { minePage = MinePage.Root }
     BackHandler(enabled = minePage == MinePage.Root && tab != AppTab.Remote) {
+        // 和点底栏一样走复位：返回是"回到上一层"，不是留在原地
+        resetTab(tab)
         tab = AppTab.Remote
     }
 
@@ -759,7 +817,14 @@ private fun LoggedInApp(
                 AppTab.entries.forEach { t ->
                     NavigationBarItem(
                         selected = tab == t,
-                        onClick = { tab = t },
+                        onClick = {
+                            // 点当前这个 tab 不做事：那会把页面硬复位，
+                            // 用户明明只想留在原地
+                            if (tab != t) {
+                                resetTab(tab)
+                                tab = t
+                            }
+                        },
                         icon = { Icon(t.icon, contentDescription = t.label) },
                         label = { Text(t.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     )
@@ -881,6 +946,12 @@ private fun LoggedInApp(
                             rateLimit = rateLimitState,
                             onRefreshRateLimit = settingsVm::refreshRateLimit,
                             accountLogin = account,
+                            mcpEnabled = mcpEnabled,
+                            mcpStateText = com.gitmanager.ui.mcpStateText(mcpState, mcpEnabled),
+                            onMcpEnabledChange = onMcpEnabledChange,
+                            onMcpOpen = { minePage = MinePage.McpServer },
+                            onPermissions = { minePage = MinePage.Permissions },
+                            permissionSummary = permissionSummary,
 
                             // 打不开不能静默（规范 §7.6）：NooB 常见，
                             // 用户点了没反应会以为按钮坏了
@@ -913,6 +984,56 @@ private fun LoggedInApp(
                         hasPassword = hasSafetyPassword,
                         verify = verifySafetyPassword,
                         onSelect = onDangerGuardChange,
+                        onBack = { minePage = MinePage.Settings },
+                    )
+
+                    MinePage.McpServer -> {
+                        // 工具列表一次性构造（只读常量），不随重组重建
+                        // 含写工具：闸门关闭时界面按分组把它们整组隐藏
+                        val mcpTools = remember { mcpHost.allTools(includeWrites = true) }
+                        // 端口与令牌都要是**可观察状态**：
+                        // 它们是 SharedPreferences 里的普通值，改完不会触发重组，
+                        // 直接读 settings 的话界面会停在改之前的值
+                        var mcpPort by remember { mutableStateOf(settingsStore.mcpPort) }
+                        var mcpToken by remember { mutableStateOf(settingsStore.mcpToken) }
+                        var mcpRequireToken by remember { mutableStateOf(settingsStore.mcpRequireToken) }
+                        val mcpDisabled by mcpHost.disabledTools.collectAsState()
+                        val mcpWriteEnabled by mcpHost.writeEnabled.collectAsState()
+
+                        McpServerScreen(
+                            state = mcpState,
+                            enabled = mcpEnabled,
+                            port = mcpPort,
+                            token = mcpToken,
+                            requireToken = mcpRequireToken,
+                            onToggleRequireToken = { want ->
+                                mcpRequireToken = want
+                                mcpHost.setRequireToken(want)
+                            },
+                            disabledTools = mcpDisabled,
+                            tools = mcpTools,
+                            hasNotificationPermission =
+                                com.gitmanager.data.AppPermissions.hasNotification(context),
+                            hasOverlayPermission =
+                                com.gitmanager.data.AppPermissions.hasOverlay(context),
+                            onToggleServer = onMcpEnabledChange,
+                            onPortChange = { p ->
+                                mcpPort = p
+                                settingsStore.mcpPort = p
+                                mcpHost.restart()
+                            },
+                            onResetToken = { mcpToken = settingsStore.resetMcpToken() },
+                            onToolToggle = { name, enabled -> mcpHost.setToolEnabled(name, enabled) },
+                            onOpenPermissions = { minePage = MinePage.Permissions },
+                            writeEnabled = mcpWriteEnabled,
+                            hasSafetyPassword = hasSafetyPassword,
+                            verifySafetyPassword = verifySafetyPassword,
+                            onToggleWrite = mcpHost::setWriteEnabled,
+                            onBack = { minePage = MinePage.Settings },
+                        )
+                    }
+
+                    MinePage.Permissions -> PermissionsScreen(
                         onBack = { minePage = MinePage.Settings },
                     )
 
@@ -1036,7 +1157,8 @@ private fun LoggedInApp(
 
 /** 「我的」页的子页面层级。*/
 private enum class MinePage {
-    Root, Accounts, CrashLogs, RuntimeLogs, Login, Settings, Appearance, SafetyPassword, DangerGuard
+    Root, Accounts, CrashLogs, RuntimeLogs, Login, Settings, Appearance, SafetyPassword, DangerGuard,
+    McpServer, Permissions
 }
 
 /**

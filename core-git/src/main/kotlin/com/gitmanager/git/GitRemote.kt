@@ -361,6 +361,76 @@ object GitRemote {
         }
     }
 
+    /**
+     * 删除远端标签。
+     *
+     * 和删远端分支是同一套原理：Git 没有"删除 ref"这个操作，实际做法是
+     * **推一个空的 refspec** —— `push :refs/tags/v1.0.0` 意思就是
+     * "把远端的 refs/tags/v1.0.0 推成空"，也就是删掉它。
+     * 它既不是 force push，也不会改写任何历史。
+     *
+     * 与分支的两点区别：
+     * 1. 标签没有"当前所在"和"默认分支"的概念，所以没有那两道保护 ——
+     *    删掉它不会让仓库结构坏掉，代价只是"这个版本号没了"。
+     * 2. **远端本来就没有这个标签时，服务端不认为这是错误**：JGit 给出的
+     *    状态是 [RemoteRefUpdate.Status.NON_EXISTING]（实测确认）。
+     *    照搬 deleteRemoteBranch 的 `OK / UP_TO_DATE` 判断会把它当成失败，
+     *    界面上就会冒出 "NON_EXISTING" 这种没人看得懂的英文状态名。
+     *    这里按"成功（目标状态已达成）"处理，但消息要和真删掉区分开。
+     *
+     * ⚠ 在 GitHub 上，删掉被 Release 使用的标签会让那个 Release 变成草稿
+     * （不会自动删除，也不会删附件）。这件事得由界面告诉用户，core 层只管删 ref。
+     */
+    fun deleteRemoteTag(
+        repo: GitRepo,
+        tag: String,
+        remote: String = "origin",
+        token: String? = null,
+    ): OpResult {
+        val name = tag.trim().removePrefix("refs/tags/").removePrefix("$remote/")
+        if (name.isBlank()) return OpResult.Failed("标签名不能为空")
+
+        val url = repo.remotes().firstOrNull { it.name == remote }?.url
+            ?: return OpResult.Failed("没有配置远程仓库「$remote」，请先绑定")
+
+        return try {
+            repo.rawGit().push()
+                .setRemote(remote)
+                // 空 source = 删除该 ref
+                .setRefSpecs(RefSpec(":refs/tags/$name"))
+                .setTimeout(TIMEOUT_SECONDS)
+                .apply { credentialsFor(url, token)?.let { setCredentialsProvider(it) } }
+                .call()
+                .let { results ->
+                    val updates = results.flatMap { it.remoteUpdates }
+                    val bad = updates.filter {
+                        it.status != RemoteRefUpdate.Status.OK &&
+                            it.status != RemoteRefUpdate.Status.UP_TO_DATE &&
+                            it.status != RemoteRefUpdate.Status.NON_EXISTING
+                    }
+                    when {
+                        bad.isNotEmpty() -> {
+                            val detail = bad.joinToString("；") {
+                                it.message?.trim()?.replace('\n', ' ') ?: it.status.name
+                            }
+                            OpResult.Failed("删除远端标签失败：$detail")
+                        }
+                        // 真的删掉了一个 ref：状态是 OK
+                        updates.any { it.status == RemoteRefUpdate.Status.OK } ->
+                            OpResult.Done("已删除远端标签 $remote/$name")
+                        // NON_EXISTING（或服务端什么都没回）：远端本来就没有
+                        else -> OpResult.Done("远端 $remote 本来就没有标签 $name")
+                    }
+                }
+        } catch (e: TransportException) {
+            OpResult.Failed(translateTransportError(e))
+        } catch (e: GitAPIException) {
+            OpResult.Failed("删除失败：${e.message}")
+        } catch (e: IOException) {
+            OpResult.Failed("删除失败：${e.message}")
+        }
+    }
+
     // ---------------------------------------------------------------- 工具
 
     /**

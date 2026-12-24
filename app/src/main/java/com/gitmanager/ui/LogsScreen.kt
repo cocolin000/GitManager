@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gitmanager.data.AppLog
 import com.gitmanager.data.LogEntry
+import com.gitmanager.data.LogFilter
 import com.gitmanager.data.LogFileStore
 import com.gitmanager.data.LogLevel
 import com.gitmanager.data.LogSink
@@ -296,7 +297,7 @@ private fun extractExceptionType(raw: String): String? =
  * 运行日志。
  *
  * 卡片主视觉是**级别**（规范 D.11：ERROR 红、其余主色）。
- * 数据来自内存缓冲 + 磁盘文件，支持按级别筛选。
+ * 数据来自内存缓冲 + 磁盘文件，支持按级别或来源筛选（全部 / Info / 错误 / MCP）。
  */
 @Composable
 private fun RuntimePane(fileStore: LogFileStore?, onExport: ((String) -> Unit)?) {
@@ -304,24 +305,24 @@ private fun RuntimePane(fileStore: LogFileStore?, onExport: ((String) -> Unit)?)
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
-    // 默认 Info：Debug 噪声太大
-    var level by remember { mutableStateOf(LogLevel.Info) }
+    // 一行筛选：全部 / Info / 错误 / MCP。默认「全部」
+    var filter by remember { mutableStateOf(LogFilter.All) }
     var entries by remember { mutableStateOf(emptyList<LogEntry>()) }
     var expandedKey by remember { mutableStateOf<String?>(null) }
     var confirmClear by remember { mutableStateOf(false) }
 
-    fun reload(l: LogLevel = level) {
+    fun reload(f: LogFilter = filter) {
         // 内存缓冲优先（本次运行的最新日志），
         // 内存没有时回落到磁盘（跨进程，能看到上次运行）
-        val mem = AppLog.snapshot(l)
-        entries = if (mem.isNotEmpty()) mem else emptyList()
+        // 取的时候用 f.minLevel：取少了后面再筛就晚了
+        entries = AppLog.snapshot(f.minLevel).filter { f.matches(it) }
     }
 
-    LaunchedEffect(level) { reload(level) }
+    LaunchedEffect(filter) { reload(filter) }
 
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
-            LevelFilter(selected = level, onSelect = { level = it })
+            LogFilterRow(selected = filter, onSelect = { filter = it })
 
             ActionBar(
                 summary = buildString {
@@ -353,8 +354,8 @@ private fun RuntimePane(fileStore: LogFileStore?, onExport: ((String) -> Unit)?)
             if (entries.isEmpty()) {
                 // 规范 D.12：筛选后无结果 ≠ 没有日志
                 CenterHint(
-                    if (level == LogLevel.Info) "暂无运行日志"
-                    else "当前级别下没有日志，试试切到 Debug"
+                    if (filter == LogFilter.All) "暂无运行日志"
+                    else "「${filter.label}」筛选下没有日志，试试切到「全部」"
                 )
             } else {
                 LazyColumn(Modifier.fillMaxSize()) {
@@ -542,7 +543,7 @@ private fun ActionBar(
 }
 
 @Composable
-private fun LevelFilter(selected: LogLevel, onSelect: (LogLevel) -> Unit) {
+private fun LogFilterRow(selected: LogFilter, onSelect: (LogFilter) -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -550,9 +551,8 @@ private fun LevelFilter(selected: LogLevel, onSelect: (LogLevel) -> Unit) {
             .padding(horizontal = 12.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        // 只提供有意义的级别：Verbose 在生产环境没有价值
-        listOf(LogLevel.Debug, LogLevel.Info, LogLevel.Warn, LogLevel.Error).forEach { l ->
-            val isSel = l == selected
+        LogFilter.options.forEach { f ->
+            val isSel = f == selected
             Box(
                 Modifier
                     .background(
@@ -560,11 +560,11 @@ private fun LevelFilter(selected: LogLevel, onSelect: (LogLevel) -> Unit) {
                         else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
                         RoundedCornerShape(14.dp),
                     )
-                    .clickable { onSelect(l) }
+                    .clickable { onSelect(f) }
                     .padding(horizontal = 12.dp, vertical = 5.dp),
             ) {
                 Text(
-                    levelLabel(l),
+                    f.label,
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Normal,
                     color = if (isSel) MaterialTheme.colorScheme.onPrimaryContainer
@@ -573,15 +573,6 @@ private fun LevelFilter(selected: LogLevel, onSelect: (LogLevel) -> Unit) {
             }
         }
     }
-}
-
-private fun levelLabel(l: LogLevel): String = when (l) {
-    LogLevel.Debug -> "Debug+"
-    LogLevel.Info -> "Info+"
-    LogLevel.Warn -> "警告+"
-    LogLevel.Error -> "错误"
-    LogLevel.Verbose -> "全部"
-    LogLevel.Crash -> "崩溃"
 }
 
 @Composable

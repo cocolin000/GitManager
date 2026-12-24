@@ -8,3 +8,4 @@ rootProject.name = "GitManager"
 include ':app'
 include ':core-github'
 include ':core-git'
+include ':mcp-server'

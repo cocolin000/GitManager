@@ -374,6 +374,114 @@ class GitRemoteTest {
         }
     }
 
+    // ---------------------------------------------------------- 删除远端标签
+
+    /** 复制一份带标签的工作区：本地打 tag 并推到 bare 远端。*/
+    private fun cloneWithTag(tagName: String): File {
+        val target = tmp.newFolder("tag-" + tagName.replace('/', '_'))
+        GitRemote.clone(fileUrl(), target)
+        Git.open(target).use { g ->
+            g.tag().setName(tagName).call()
+            g.push().setRemote("origin")
+                .setRefSpecs(org.eclipse.jgit.transport.RefSpec("refs/tags/$tagName:refs/tags/$tagName"))
+                .call()
+        }
+        return target
+    }
+
+    /** 远端（bare 仓库）上到底还有没有这个标签 —— 不看本地，直接查 refs。*/
+    private fun remoteHasTag(name: String): Boolean = Git.open(remoteBare).use { g ->
+        g.repository.refDatabase.getRef("refs/tags/$name") != null
+    }
+
+    @Test
+    fun `删除远端标签`() {
+        val dir = cloneWithTag("v1.0.0")
+        GitRepo.openOrInit(dir).use { repo ->
+            assertTrue("准备阶段：远端应已有这个标签", remoteHasTag("v1.0.0"))
+
+            val result = GitRemote.deleteRemoteTag(repo, "v1.0.0")
+
+            assertTrue("应成功，实际：${describe(result)}", result is OpResult.Done)
+            assertTrue("远端不该再有 v1.0.0", !remoteHasTag("v1.0.0"))
+            // 这个函数只动远端 ref：本地那条要由调用方在远端成功之后再删。
+            // 顺序反过来会出现"本地没了、远端还在，而界面上再也看不到它"。
+            assertTrue("本地标签不该被这里删掉", repo.tags().any { it.name == "v1.0.0" })
+        }
+    }
+
+    @Test
+    fun `远端本来就没有这个标签时不算失败`() {
+        val dir = tmp.newFolder("tag-missing")
+        GitRemote.clone(fileUrl(), dir)
+        GitRepo.openOrInit(dir).use { repo ->
+            // 这个分支是真实会走到的：上一次删远端成功但本地删除失败，
+            // 用户重试时远端已经没有这个标签了
+            val result = GitRemote.deleteRemoteTag(repo, "v9.9.9")
+
+            assertTrue("远端没有这个标签不该算失败，实际：${describe(result)}", result is OpResult.Done)
+            assertTrue(
+                "消息要说明远端本来就没有，不能谎称删成功，实际：${describe(result)}",
+                (result as OpResult.Done).message.contains("本来就没有"),
+            )
+        }
+    }
+
+    @Test
+    fun `删除远端标签就是真删了而不是只删本地`() {
+        val dir = cloneWithTag("v2.0.0")
+        GitRepo.openOrInit(dir).use { repo ->
+            GitRemote.deleteRemoteTag(repo, "v2.0.0")
+        }
+        // 另起一个全新 clone 看：标签不该再在（验证不是"只删了本地"）
+        val verify = tmp.newFolder("tag-verify")
+        GitRemote.clone(fileUrl(), verify)
+        GitRepo.openOrInit(verify).use { v ->
+            assertTrue("全新 clone 里不该有 v2.0.0，实际：${v.tags().map { it.name }}",
+                v.tags().none { it.name == "v2.0.0" })
+        }
+    }
+
+    @Test
+    fun `接受带 refs tags 前缀的标签名`() {
+        val dir = cloneWithTag("v3.0.0")
+        GitRepo.openOrInit(dir).use { repo ->
+            val result = GitRemote.deleteRemoteTag(repo, "refs/tags/v3.0.0")
+            assertTrue("应成功，实际：${describe(result)}", result is OpResult.Done)
+            assertTrue("远端不该再有 v3.0.0", !remoteHasTag("v3.0.0"))
+        }
+    }
+
+    @Test
+    fun `接受 origin 前缀的标签名`() {
+        val dir = cloneWithTag("v4.0.0")
+        GitRepo.openOrInit(dir).use { repo ->
+            val result = GitRemote.deleteRemoteTag(repo, "origin/v4.0.0")
+            assertTrue("应成功，实际：${describe(result)}", result is OpResult.Done)
+            assertTrue("远端不该再有 v4.0.0", !remoteHasTag("v4.0.0"))
+        }
+    }
+
+    @Test
+    fun `没有远端时删除标签给出提示`() {
+        val dir = tmp.newFolder("tag-noremote")
+        GitRepo.openOrInit(dir, initIfNeeded = true).use { repo ->
+            val result = GitRemote.deleteRemoteTag(repo, "v1.0.0")
+            assertTrue("应失败，实际：${describe(result)}", result is OpResult.Failed)
+            assertTrue("应提示先绑定远端，实际：${describe(result)}",
+                (result as OpResult.Failed).message.contains("绑定"))
+        }
+    }
+
+    @Test
+    fun `标签名为空时拒绝`() {
+        val dir = tmp.newFolder("tag-blank")
+        GitRemote.clone(fileUrl(), dir)
+        GitRepo.openOrInit(dir).use { repo ->
+            assertTrue(GitRemote.deleteRemoteTag(repo, "   ") is OpResult.Failed)
+        }
+    }
+
     // ---------------------------------------------------------------- 工具
 
     /** 往 bare 远端追加一个提交（模拟"别人推了新东西"）*/
